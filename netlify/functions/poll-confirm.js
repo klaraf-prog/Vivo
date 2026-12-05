@@ -126,10 +126,13 @@ exports.handler = async (event) => {
     await db.ref().update(notifUpdates);
   }
 
-  // Send confirmation emails — fire-and-forget, never blocks the main response
-  _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, time }).catch(e => {
+  // Send confirmation emails — awaited so Lambda doesn't freeze mid-send.
+  // Email failure must NOT block the confirmation (always return 200).
+  try {
+    await _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, time });
+  } catch (e) {
     console.error('[poll-confirm] email dispatch error:', e.message);
-  });
+  }
 
   return json(200, { ok: true });
 };
@@ -139,49 +142,71 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
 
   const appOrigin = process.env.APP_ORIGIN || 'https://someday.app';
   const eventUrl  = `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=`;
-  const title     = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
   const location  = ev.location || null;
 
-  // Check which voterKeys were already emailed (idempotency)
+  // Check which voterKeys were already emailed (idempotency guard)
   const notifiedSnap = await db.ref(`emailNotified/${eventId}/poll_confirmed`).once('value');
   const alreadyNotified = notifiedSnap.val() || {};
 
-  const emailQueue = [];
+  const toSend = [];
 
   for (const [voterKey, val] of Object.entries(winVotes)) {
-    if (voterKey === uid) continue; // don't email the creator
-    if (alreadyNotified[voterKey]) continue; // already sent
+    if (voterKey === uid) continue;
+    if (alreadyNotified[voterKey]) continue;
+
+    // Atomically claim this send slot — prevents parallel-request double-sends.
+    // transaction returns committed=false if the slot is already claimed/sent.
+    let claimed = false;
+    try {
+      const result = await db.ref(`emailQueue/${eventId}/${voterKey}`).transaction(current => {
+        if (current === null) {
+          claimed = true; return { status: 'processing', ts: Date.now() };
+        }
+        if (current.status === 'sent') return; // abort — already done
+        if (current.status === 'failed') {
+          claimed = true; return { status: 'processing', ts: Date.now() };
+        }
+        // 'processing': allow retry after 60 s in case a prior Lambda timed out
+        if (current.status === 'processing' && Date.now() - (current.ts || 0) < 60000) return;
+        claimed = true; return { status: 'processing', ts: Date.now() };
+      });
+      if (!result.committed) claimed = false;
+    } catch (e) {
+      console.error('[poll-confirm] queue transaction error for', voterKey, e.message);
+    }
+    if (!claimed) continue;
 
     if (val === true) {
-      // Authenticated user: get email from their RTDB profile
       const profileSnap = await db.ref(`users/${voterKey}`).once('value');
       const profile = profileSnap.val() || {};
       if (profile.email) {
-        emailQueue.push({ voterKey, to: profile.email, name: profile.displayName || '' });
+        toSend.push({ voterKey, to: profile.email, name: profile.displayName || '' });
+      } else {
+        // No email address — mark queue entry as skipped so we don't retry forever
+        await db.ref(`emailQueue/${eventId}/${voterKey}`).set({ status: 'skipped', ts: Date.now() });
       }
     } else if (val && val.name) {
-      // Guest voter: voterKey is 'g_{guestId}', look up guestProfiles
-      const guestId = voterKey.slice(2); // strip 'g_' prefix
+      const guestId   = voterKey.slice(2);
       const guestSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
-      const guest = guestSnap.val();
+      const guest     = guestSnap.val();
       if (guest && guest.email) {
-        // Build invite link so guest can access the confirmed event
         const inviteTokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
         const inviteToken = inviteTokenSnap.val() || '';
-        emailQueue.push({
+        toSend.push({
           voterKey,
           to:   guest.email,
           name: guest.name || val.name,
           url:  eventUrl + encodeURIComponent(inviteToken),
         });
+      } else {
+        await db.ref(`emailQueue/${eventId}/${voterKey}`).set({ status: 'skipped', ts: Date.now() });
       }
     }
   }
 
-  if (emailQueue.length === 0) return;
+  if (toSend.length === 0) return;
 
-  const sentUpdates = {};
-  await Promise.all(emailQueue.map(async ({ voterKey, to, name, url }) => {
+  await Promise.all(toSend.map(async ({ voterKey, to, name, url }) => {
     const result = await sendPollConfirmedEmail({
       to,
       name:       name || 'Gast',
@@ -192,11 +217,15 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
       eventUrl:   url || appOrigin,
     });
     if (result.ok || result.skipped) {
-      sentUpdates[`emailNotified/${eventId}/poll_confirmed/${voterKey}`] = Date.now();
+      await db.ref().update({
+        [`emailNotified/${eventId}/poll_confirmed/${voterKey}`]: Date.now(),
+        [`emailQueue/${eventId}/${voterKey}`]: { status: 'sent', ts: Date.now() },
+      });
+    } else {
+      // Mark failed so the queue entry can be retried on the next invocation
+      await db.ref(`emailQueue/${eventId}/${voterKey}`).set({
+        status: 'failed', error: result.error || 'unknown', ts: Date.now(),
+      });
     }
   }));
-
-  if (Object.keys(sentUpdates).length) {
-    await db.ref().update(sentUpdates);
-  }
 }

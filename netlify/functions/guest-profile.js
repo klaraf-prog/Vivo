@@ -1,10 +1,11 @@
 'use strict';
 // Saves or updates a guest's name and email for a given event.
-// Requires a valid invite token — proves the caller legitimately accessed the event.
-// POST { eventId, guestId, name, email, inviteToken }
+// Primary auth: Firebase ID token with grantedEvent + guestId claims (issued by guest-event.js).
+// Fallback auth: raw inviteToken in body (for clients that haven't signed in yet).
+// POST { eventId, guestId, name, email, inviteToken? }
 // Writes: guestProfiles/${eventId}/${guestId}/{name, email, ts}
-// Security: only the event creator can read guestProfiles (enforced in Firebase rules).
-const { initAdmin, json } = require('./_studio-shared');
+// Security: guestProfiles not readable by clients (Firebase rules: .read false).
+const { initAdmin, verifyUserToken, json } = require('./_studio-shared');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const GUEST_ID_RE = /^[a-z0-9]{7,30}$/i;
@@ -27,10 +28,21 @@ exports.handler = async (event) => {
   catch (e) { return json(503, { error: 'Service temporarily unavailable.' }); }
   const db = app.database();
 
-  // Validate invite token — prevents writes from parties without access to this event
-  const tokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
-  if (!tokenSnap.exists() || tokenSnap.val() !== inviteToken) {
-    return json(403, { error: 'Invalid or expired invite token' });
+  // Auth: prefer Firebase ID token (contains grantedEvent + guestId claims).
+  // Falls back to raw inviteToken for clients without an active Firebase session.
+  const authHeader = event.headers['authorization'] || '';
+  if (authHeader && /^Bearer\s+\S/i.test(authHeader)) {
+    const { decoded, errorStatus } = await verifyUserToken(authHeader);
+    if (!decoded) return json(errorStatus === 503 ? 503 : 403, { error: 'Access denied' });
+    if (decoded.grantedEvent !== eventId || decoded.guestId !== guestId) {
+      return json(403, { error: 'Access denied' });
+    }
+  } else {
+    if (!inviteToken || typeof inviteToken !== 'string') return json(400, { error: 'inviteToken required' });
+    const tokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
+    if (!tokenSnap.exists() || tokenSnap.val() !== inviteToken) {
+      return json(403, { error: 'Invalid or expired invite token' });
+    }
   }
 
   await db.ref(`guestProfiles/${eventId}/${guestId}`).set({

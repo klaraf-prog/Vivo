@@ -46,6 +46,18 @@
       ".read": false,
       ".write": false
     },
+    "guestProfiles": {
+      ".read": false,
+      ".write": false
+    },
+    "emailNotified": {
+      ".read": false,
+      ".write": false
+    },
+    "emailQueue": {
+      ".read": false,
+      ".write": false
+    },
     "friends": {
       "$uid": {
         ".read": "$uid === auth.uid",

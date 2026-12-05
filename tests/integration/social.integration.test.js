@@ -40,9 +40,14 @@ function makeDummySA() {
   };
 }
 
+const EMULATOR_AVAILABLE = !!process.env.FIREBASE_DATABASE_EMULATOR_HOST;
+if (!EMULATOR_AVAILABLE) {
+  test.skip('Firebase Emulator not running — set FIREBASE_DATABASE_EMULATOR_HOST to run these tests', () => {});
+}
+
 beforeAll(async () => {
-  if (!process.env.FIREBASE_DATABASE_EMULATOR_HOST) {
-    throw new Error('FIREBASE_DATABASE_EMULATOR_HOST not set — run with emulators');
+  if (!EMULATOR_AVAILABLE) {
+    throw new Error('Firebase Emulator not running — set FIREBASE_DATABASE_EMULATOR_HOST to enable');
   }
   process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify(makeDummySA());
   process.env.FIREBASE_RTDB_URL = `http://127.0.0.1:9000/?ns=demo-vivo-test`;
@@ -60,6 +65,7 @@ beforeAll(async () => {
 }, 20000);
 
 afterAll(async () => {
+  if (!EMULATOR_AVAILABLE || !db) return;
   await db.ref('users').remove().catch(() => {});
   await db.ref('usernames').remove().catch(() => {});
   await db.ref('friends').remove().catch(() => {});

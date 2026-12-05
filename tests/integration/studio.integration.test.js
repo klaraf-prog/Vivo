@@ -25,10 +25,14 @@ let app;
 let db;
 let auth;
 
+const EMULATOR_AVAILABLE = !!process.env.FIREBASE_DATABASE_EMULATOR_HOST;
+if (!EMULATOR_AVAILABLE) {
+  test.skip('Firebase Emulator not running — set FIREBASE_DATABASE_EMULATOR_HOST to run these tests', () => {});
+}
+
 beforeAll(async () => {
-  // Emulator env vars are set by `firebase emulators:exec`
-  if (!process.env.FIREBASE_DATABASE_EMULATOR_HOST) {
-    throw new Error('FIREBASE_DATABASE_EMULATOR_HOST not set — run via `npm run test:integration`');
+  if (!EMULATOR_AVAILABLE) {
+    throw new Error('Firebase Emulator not running — set FIREBASE_DATABASE_EMULATOR_HOST to enable');
   }
 
   // Use a dummy service account JSON; the emulator ignores credentials
@@ -61,6 +65,7 @@ beforeAll(async () => {
 }, 30000);
 
 afterAll(async () => {
+  if (!EMULATOR_AVAILABLE || !db) return;
   // Clean emulator data and close app
   await db.ref('/').remove();
   await app.delete();

@@ -21,9 +21,16 @@ const RULES_PATH = path.join(__dirname, '..', 'database.rules.proposed.json');
 
 let testEnv;
 
+const EMULATOR_AVAILABLE = !!process.env.FIREBASE_DATABASE_EMULATOR_HOST;
+if (!EMULATOR_AVAILABLE) {
+  test.skip('Firebase Emulator not running — set FIREBASE_DATABASE_EMULATOR_HOST to run these tests', () => {});
+}
+
 beforeAll(async () => {
+  if (!EMULATOR_AVAILABLE) {
+    throw new Error('Firebase Emulator not running — set FIREBASE_DATABASE_EMULATOR_HOST to enable');
+  }
   const rulesFile = JSON.parse(fs.readFileSync(RULES_PATH, 'utf8'));
-  // The emulator expects the full {"rules": {...}} wrapper as a JSON string.
   const rulesString = JSON.stringify({ rules: rulesFile.rules });
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
@@ -36,11 +43,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await testEnv.cleanup();
+  if (testEnv) await testEnv.cleanup();
 });
 
 afterEach(async () => {
-  await testEnv.clearDatabase();
+  if (testEnv) await testEnv.clearDatabase();
 });
 
 // Helper: auth'd user context

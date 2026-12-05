@@ -256,6 +256,7 @@ let _fbApp  = null;
 let _fbAuth = null;
 let _db     = null; // Firebase RTDB instance (for real-time listeners)
 let _currentUser   = null; // Firebase User or null
+let _isGuestSession = false; // true when signed in via invite-link custom token
 let _userData      = null; // { uid, profile, userEvents, userSpaces } or null
 let _guestEventData = null; // event data for guests arriving via invite link
 let _authReady   = false;
@@ -1281,7 +1282,7 @@ function buildPollSection(ev) {
 async function togglePollVote(eventId, optionId) {
   const inviteToken = _getStoredInviteToken(eventId);
 
-  if (_currentUser && !_currentUser.isAnonymous) {
+  if (_currentUser && !_currentUser.isAnonymous && !_isGuestSession) {
     // ── Authenticated user ─────────────────────────────────────────────────
     try {
       const token = await _currentUser.getIdToken();
@@ -1317,11 +1318,19 @@ async function togglePollVote(eventId, optionId) {
     const guestEmail = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
     if (guestEmail) {
       localStorage.setItem('vivo_guest_email', guestEmail);
-      fetch('/.netlify/functions/guest-profile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId, guestId, name, email: guestEmail, inviteToken }),
-      }).catch(() => {});
+      // Pass Firebase ID token when available — server verifies guestId claim,
+      // preventing one guest from overwriting another's profile.
+      const _doSaveProfile = async () => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (_currentUser && _isGuestSession) {
+          try { headers['Authorization'] = 'Bearer ' + await _currentUser.getIdToken(); } catch {}
+        }
+        return fetch('/.netlify/functions/guest-profile', {
+          method: 'POST', headers,
+          body: JSON.stringify({ eventId, guestId, name, email: guestEmail, inviteToken }),
+        });
+      };
+      _doSaveProfile().catch(() => {});
     }
     try {
       const res = await fetch('/.netlify/functions/poll-vote', {
@@ -3121,9 +3130,13 @@ async function _handleInviteLink() {
   // Persist token so subsequent function calls (votes, RSVP) can retrieve it
   try { localStorage.setItem('vivo_invite_' + eventId, token); } catch {}
 
+  // Stable per-event guest ID — generated/retrieved before the server call so
+  // it can be embedded in the custom token as a claim (guestId binding).
+  const guestId = getGuestId(eventId);
+
   try {
     const res = await fetch(
-      `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}`
+      `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}&guestId=${encodeURIComponent(guestId)}`
     );
     if (!res.ok) {
       console.warn('[someday] invite link invalid:', res.status);
@@ -3132,10 +3145,13 @@ async function _handleInviteLink() {
     const data = await res.json();
     _guestEventData = { ...data.event, id: eventId };
 
-    // Sign into Firebase with the custom token so RTDB reads succeed
+    // Sign into Firebase with the custom token so RTDB reads succeed.
+    // The token now carries grantedEvent + guestId claims.
     if (data.customToken && _fbAuth) {
-      try { await _fbAuth.signInWithCustomToken(data.customToken); }
-      catch (e) { console.warn('[someday] guest Firebase sign-in error:', e.message); }
+      try {
+        await _fbAuth.signInWithCustomToken(data.customToken);
+        _isGuestSession = true; // keep guest path active in togglePollVote
+      } catch (e) { console.warn('[someday] guest Firebase sign-in error:', e.message); }
     }
 
     // Start periodic polling so guests see date confirmations without refreshing
