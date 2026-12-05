@@ -257,6 +257,8 @@ let _fbAuth = null;
 let _db     = null; // Firebase RTDB instance (for real-time listeners)
 let _currentUser   = null; // Firebase User or null
 let _isGuestSession = false; // true when signed in via invite-link custom token
+let _guestConversionState = null; // null | 'prompt' | 'signup' | 'verify-email' | 'done'
+let _conversionEventId    = null; // eventId being converted
 let _userData      = null; // { uid, profile, userEvents, userSpaces } or null
 let _guestEventData = null; // event data for guests arriving via invite link
 let _authReady   = false;
@@ -1260,6 +1262,169 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ── Guest-to-Account Conversion ───────────────────────────────────────────────
+
+function _convState(eventId) {
+  if (_guestConversionState) return _guestConversionState;
+  try {
+    const s = sessionStorage.getItem('someday_conv_state_' + eventId);
+    if (s) { _guestConversionState = s; return s; }
+  } catch {}
+  return null;
+}
+
+function _setConvState(eventId, state) {
+  _guestConversionState = state;
+  try { sessionStorage.setItem('someday_conv_state_' + eventId, state); } catch {}
+}
+
+function _startGuestConversion(eventId) {
+  _conversionEventId = eventId;
+  window._regData = {
+    name:  localStorage.getItem('vivo_poll_anon_name') || '',
+    email: localStorage.getItem('vivo_guest_email') || '',
+  };
+  _setConvState(eventId, 'signup');
+  render();
+}
+
+async function _guestConversionSignUp() {
+  const eventId  = _conversionEventId;
+  const name     = ($('conv-name')   || {}).value || '';
+  const handle   = ($('conv-handle') || {}).value || '';
+  const email    = ($('conv-email')  || {}).value || '';
+  const pw       = ($('conv-pw')     || {}).value || '';
+  const errEl    = $('conv-err');
+  if (!name.trim())  { if (errEl) errEl.textContent = 'Bitte gib deinen Namen ein.'; return; }
+  const normalizedHandle = handle.toLowerCase().replace(/\s/g, '');
+  if (!HANDLE_RE_CLIENT.test(normalizedHandle)) {
+    if (errEl) errEl.textContent = 'Handle: 2–30 Zeichen, nur a–z, 0–9 und _.'; return;
+  }
+  if (!email)  { if (errEl) errEl.textContent = 'Bitte gib deine E-Mail-Adresse ein.'; return; }
+  if (!pw || pw.length < 6) { if (errEl) errEl.textContent = 'Passwort muss mindestens 6 Zeichen haben.'; return; }
+  if (errEl) errEl.textContent = '';
+  const btn = $('conv-submit');
+  if (btn) { btn.disabled = true; btn.textContent = 'Wird erstellt…'; }
+  let cred = null;
+  try {
+    const auth = _initFirebaseAuth();
+    cred = await auth.createUserWithEmailAndPassword(email, pw);
+    const token = await cred.user.getIdToken();
+    const res = await fetch('/.netlify/functions/register', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ handle: normalizedHandle, displayName: name.trim(), birthdate: '2000-01-01' }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      try { await cred.user.delete(); } catch {}
+      cred = null;
+      const msg = res.status === 409
+        ? '@' + normalizedHandle + ' ist bereits vergeben.'
+        : (data.error || 'Registrierung fehlgeschlagen.');
+      if (errEl) errEl.textContent = msg;
+      if (btn) { btn.disabled = false; btn.textContent = 'Konto erstellen'; }
+      return;
+    }
+    // Send email verification
+    try { await cred.user.sendEmailVerification(); } catch {}
+    _conversionEventId = eventId;
+    _setConvState(eventId, 'verify-email');
+    render();
+  } catch (e) {
+    if (cred) { try { await cred.user.delete(); } catch {} }
+    if (errEl) errEl.textContent = e.message || 'Registrierung fehlgeschlagen.';
+    if (btn) { btn.disabled = false; btn.textContent = 'Konto erstellen'; }
+  }
+}
+
+async function _checkEmailVerifiedAndConvert() {
+  const eventId = _conversionEventId;
+  const errEl   = $('conv-verify-err');
+  const btn     = $('conv-verify-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Wird geprüft…'; }
+  try {
+    const auth = _initFirebaseAuth();
+    const user = auth.currentUser;
+    if (!user) { if (errEl) errEl.textContent = 'Bitte melde dich neu an.'; if (btn) { btn.disabled = false; btn.textContent = 'Bestätigung prüfen'; } return; }
+    await user.reload();
+    if (!user.emailVerified) {
+      if (errEl) errEl.textContent = 'E-Mail noch nicht bestätigt. Bitte klicke den Link in der E-Mail.';
+      if (btn) { btn.disabled = false; btn.textContent = 'Bestätigung prüfen'; }
+      return;
+    }
+    // Email verified — call guest-convert
+    const idToken    = await user.getIdToken(true);
+    const guestId    = getGuestId(eventId);
+    const guestSecret = getGuestSecret(eventId);
+    const res = await fetch('/.netlify/functions/guest-convert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+      body: JSON.stringify({ eventId, guestId, guestSecret }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (errEl) errEl.textContent = data.error || 'Konvertierung fehlgeschlagen.';
+      if (btn) { btn.disabled = false; btn.textContent = 'Bestätigung prüfen'; }
+      return;
+    }
+    _setConvState(eventId, 'done');
+    await _refreshUserData();
+    render();
+  } catch (e) {
+    if (errEl) errEl.textContent = e.message || 'Fehler beim Prüfen.';
+    if (btn) { btn.disabled = false; btn.textContent = 'Bestätigung prüfen'; }
+  }
+}
+
+function _guestConversionCard(eventId) {
+  const state = _convState(eventId) || 'prompt';
+  if (state === 'done') return '';
+
+  if (state === 'prompt') {
+    return `<div style="margin-top:16px;padding:14px 16px;background:var(--surface);border:1.5px solid var(--border);border-radius:14px">
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Bleib dabei 🗓️</div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Erstelle ein Someday-Konto, damit dieses Event dauerhaft in deinem Kalender erscheint.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary" style="font-size:13px;padding:9px 16px" onclick="_startGuestConversion('${esc(eventId)}')">Konto erstellen</button>
+        <button class="btn secondary" style="font-size:13px;padding:9px 16px" onclick="_setConvState('${esc(eventId)}','done');render()">Später</button>
+      </div>
+    </div>`;
+  }
+
+  if (state === 'signup') {
+    const prefillName  = esc(window._regData && window._regData.name  ? window._regData.name  : (localStorage.getItem('vivo_poll_anon_name') || ''));
+    const prefillEmail = esc(window._regData && window._regData.email ? window._regData.email : (localStorage.getItem('vivo_guest_email') || ''));
+    return `<div style="margin-top:16px;padding:14px 16px;background:var(--surface);border:1.5px solid var(--border);border-radius:14px">
+      <div style="font-size:13px;font-weight:700;margin-bottom:12px">Someday-Konto erstellen</div>
+      <input id="conv-name" class="field" type="text" placeholder="Dein Name" value="${prefillName}" autocomplete="name" style="margin-bottom:8px">
+      <div style="position:relative;margin-bottom:8px">
+        <span style="position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--muted);font-size:14px;pointer-events:none">@</span>
+        <input id="conv-handle" class="field" type="text" placeholder="deinhandle" autocomplete="off" style="padding-left:28px" autocapitalize="none" autocorrect="off" spellcheck="false">
+      </div>
+      <input id="conv-email" class="field" type="email" placeholder="deine@email.de" value="${prefillEmail}" autocomplete="email" style="margin-bottom:8px">
+      <input id="conv-pw" class="field" type="password" placeholder="Passwort (mind. 6 Zeichen)" autocomplete="new-password" style="margin-bottom:8px">
+      <div id="conv-err" style="color:#c0392b;font-size:13px;margin-bottom:8px"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="conv-submit" class="btn primary" style="font-size:13px;padding:9px 16px" onclick="_guestConversionSignUp()">Konto erstellen</button>
+        <button class="btn secondary" style="font-size:13px;padding:9px 16px" onclick="_setConvState('${esc(eventId)}','prompt');render()">Zurück</button>
+      </div>
+    </div>`;
+  }
+
+  if (state === 'verify-email') {
+    const email = (_currentUser && _currentUser.email) ? esc(_currentUser.email) : 'deiner E-Mail-Adresse';
+    return `<div style="margin-top:16px;padding:14px 16px;background:var(--surface);border:1.5px solid var(--border);border-radius:14px">
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">E-Mail bestätigen ✉️</div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Wir haben einen Bestätigungslink an <strong>${email}</strong> geschickt. Bitte klicke den Link, dann kehre hierher zurück.</div>
+      <div id="conv-verify-err" style="color:#c0392b;font-size:13px;margin-bottom:8px"></div>
+      <button id="conv-verify-btn" class="btn primary" style="font-size:13px;padding:9px 16px" onclick="_checkEmailVerifiedAndConvert()">Bestätigung prüfen</button>
+    </div>`;
+  }
+
+  return '';
+}
+
 function buildPollSection(ev) {
   if (!ev || !ev.poll) return '';
   const poll = ev.poll;
@@ -1303,13 +1468,15 @@ function buildPollSection(ev) {
           📅 Google Kalender
         </a>
       </div>` : '';
+    const convCard1 = _isGuestSession && _convState(ev.id) !== 'done'
+      ? _guestConversionCard(ev.id) : '';
     return `<h2 class="section">${_t('poll_section_title')}</h2>
     <div class="poll-card confirmed">
       <div class="poll-card-date">${_t('poll_confirmed_toast').split('!')[0]}:
         ${_fmtPollDate(confirmedDate, confirmedTime)}</div>
       ${calendarButtons}
       ${rsvpButtons}
-    </div>`;
+    </div>${convCard1}`;
   }
 
   if (!poll.active) return '';
@@ -1381,8 +1548,10 @@ function buildPollSection(ev) {
     </div>`;
   }).join('');
 
+  const convCard2 = _isGuestSession && _convState(ev.id) !== 'done'
+    ? _guestConversionCard(ev.id) : '';
   return `<h2 class="section">${_t('poll_section_title')} <span class="tag">${totalVoters}</span></h2>
-  ${anonHeader}${cards || '<div class="empty">Noch keine Optionen</div>'}`;
+  ${anonHeader}${cards || '<div class="empty">Noch keine Optionen</div>'}${convCard2}`;
 }
 
 async function togglePollVote(eventId, optionId) {

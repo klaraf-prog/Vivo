@@ -305,3 +305,180 @@ describe('P4-A: guestSecret first-write-registers', () => {
     expect(snap2.val().name).toBe('Guest Two');
   });
 });
+
+// ─── P5-C: guest-convert ─────────────────────────────────────────────────────
+
+const { handler: guestConvertHandler } = require('../../netlify/functions/guest-convert');
+
+/** POST helper for guest-convert */
+function postGuestConvert(body, idToken) {
+  return guestConvertHandler({
+    httpMethod: 'POST',
+    queryStringParameters: {},
+    headers: {
+      'content-type': 'application/json',
+      ...(idToken ? { authorization: 'Bearer ' + idToken } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Create a registered (email-verified) Firebase user and return an ID token */
+async function makeVerifiedUserIdToken(email) {
+  const userRecord = await auth.createUser({ email, password: 'Test1234!' });
+  await auth.updateUser(userRecord.uid, { emailVerified: true });
+  const customToken = await auth.createCustomToken(userRecord.uid);
+  return { uid: userRecord.uid, idToken: await guestIdToken(customToken) };
+}
+
+describe('P5-C: guest-convert', () => {
+  let eventId, inviteToken, guestCustomToken, guestFirebaseIdToken;
+
+  beforeAll(async () => {
+    if (!EMULATOR_AVAILABLE) return;
+    eventId     = 'evt_p5c_' + Date.now();
+    inviteToken = crypto.randomBytes(16).toString('hex');
+    await db.ref(`events/${eventId}`).set({
+      title:     'P5 Convert Test',
+      createdBy: 'host123',
+      poll: {
+        active: false,
+        confirmedOption: 'opt1',
+        options: {
+          opt1: { date: '2025-06-01', time: '19:00', votes: {} },
+        },
+      },
+    });
+    await db.ref(`inviteTokens/${eventId}`).set(inviteToken);
+    const evRes = await getGuestEvent(eventId, inviteToken);
+    ({ customToken: guestCustomToken } = JSON.parse(evRes.body));
+    guestFirebaseIdToken = await guestIdToken(guestCustomToken);
+  });
+
+  afterAll(async () => {
+    if (!EMULATOR_AVAILABLE) return;
+    await db.ref(`events/${eventId}`).remove();
+    await db.ref(`inviteTokens/${eventId}`).remove();
+    await db.ref(`guestProfiles/${eventId}`).remove();
+    await db.ref(`guestSecrets/${eventId}`).remove();
+    await db.ref(`guestMigrations/${eventId}`).remove();
+  });
+
+  test('successfully converts guest to registered user', async () => {
+    const guestId     = makeGuestId();
+    const guestSecret = makeGuestSecret();
+
+    // Register guest profile first (seeds guestSecret hash)
+    const profRes = await postGuestProfile(
+      { eventId, guestId, name: 'Convert Me', email: 'convert@example.com', guestSecret },
+      guestFirebaseIdToken,
+    );
+    expect(profRes.statusCode).toBe(200);
+
+    // Create a verified user
+    const { uid, idToken: verifiedIdToken } = await makeVerifiedUserIdToken(`conv_${Date.now()}@example.com`);
+
+    // Convert
+    const res = await postGuestConvert({ eventId, guestId, guestSecret }, verifiedIdToken);
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.ok).toBe(true);
+    expect(body.alreadyMigrated).toBeFalsy();
+
+    // Check migration record
+    const migSnap = await db.ref(`guestMigrations/${eventId}/${guestId}`).once('value');
+    expect(migSnap.exists()).toBe(true);
+    expect(migSnap.val().uid).toBe(uid);
+  });
+
+  test('idempotent — calling twice returns alreadyMigrated: true', async () => {
+    const guestId     = makeGuestId();
+    const guestSecret = makeGuestSecret();
+
+    await postGuestProfile(
+      { eventId, guestId, name: 'Idempotent', email: 'idm@example.com', guestSecret },
+      guestFirebaseIdToken,
+    );
+
+    const { idToken: verifiedIdToken } = await makeVerifiedUserIdToken(`idm_${Date.now()}@example.com`);
+
+    const res1 = await postGuestConvert({ eventId, guestId, guestSecret }, verifiedIdToken);
+    expect(res1.statusCode).toBe(200);
+
+    const res2 = await postGuestConvert({ eventId, guestId, guestSecret }, verifiedIdToken);
+    expect(res2.statusCode).toBe(200);
+    expect(JSON.parse(res2.body).alreadyMigrated).toBe(true);
+  });
+
+  test('wrong guestSecret returns 403', async () => {
+    const guestId     = makeGuestId();
+    const guestSecret = makeGuestSecret();
+
+    await postGuestProfile(
+      { eventId, guestId, name: 'Secret Test', email: 'sec@example.com', guestSecret },
+      guestFirebaseIdToken,
+    );
+
+    const { idToken: verifiedIdToken } = await makeVerifiedUserIdToken(`sec_${Date.now()}@example.com`);
+    const wrongSecret = makeGuestSecret();
+    const res = await postGuestConvert({ eventId, guestId, guestSecret: wrongSecret }, verifiedIdToken);
+    expect(res.statusCode).toBe(403);
+  });
+
+  test('unverified email returns 403', async () => {
+    const guestId     = makeGuestId();
+    const guestSecret = makeGuestSecret();
+
+    await postGuestProfile(
+      { eventId, guestId, name: 'Unverified', email: 'unv@example.com', guestSecret },
+      guestFirebaseIdToken,
+    );
+
+    // Create user without email verification
+    const userRecord   = await auth.createUser({ email: `unv_${Date.now()}@example.com`, password: 'Test1234!' });
+    const customToken  = await auth.createCustomToken(userRecord.uid);
+    const unverifiedIdToken = await guestIdToken(customToken);
+
+    const res = await postGuestConvert({ eventId, guestId, guestSecret }, unverifiedIdToken);
+    expect(res.statusCode).toBe(403);
+  });
+
+  test('migration to different uid returns 409', async () => {
+    const guestId     = makeGuestId();
+    const guestSecret = makeGuestSecret();
+
+    await postGuestProfile(
+      { eventId, guestId, name: 'Two UIDs', email: 'twouid@example.com', guestSecret },
+      guestFirebaseIdToken,
+    );
+
+    const { idToken: idToken1 } = await makeVerifiedUserIdToken(`uid1_${Date.now()}@example.com`);
+    const { idToken: idToken2 } = await makeVerifiedUserIdToken(`uid2_${Date.now()}@example.com`);
+
+    const res1 = await postGuestConvert({ eventId, guestId, guestSecret }, idToken1);
+    expect(res1.statusCode).toBe(200);
+
+    const res2 = await postGuestConvert({ eventId, guestId, guestSecret }, idToken2);
+    expect(res2.statusCode).toBe(409);
+  });
+
+  test('event appears in userEvents after conversion', async () => {
+    const guestId     = makeGuestId();
+    const guestSecret = makeGuestSecret();
+
+    await postGuestProfile(
+      { eventId, guestId, name: 'Events Check', email: 'evchk@example.com', guestSecret },
+      guestFirebaseIdToken,
+    );
+
+    const { uid, idToken: verifiedIdToken } = await makeVerifiedUserIdToken(`evchk_${Date.now()}@example.com`);
+
+    const res = await postGuestConvert({ eventId, guestId, guestSecret }, verifiedIdToken);
+    expect(res.statusCode).toBe(200);
+
+    const snap = await db.ref(`userEvents/${uid}/${eventId}`).once('value');
+    expect(snap.exists()).toBe(true);
+    // Should be 'invited' (no RSVP or confirmed vote for this guest)
+    expect(snap.val()).toBe('invited');
+  });
+});

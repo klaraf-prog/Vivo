@@ -151,7 +151,7 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
   const inviteToken = inviteTokenSnap.val() || '';
 
   // Pre-compute Google Calendar link (same for all recipients)
-  const calUrl = googleCalendarLink({ title, date, time, location });
+  const calUrl = googleCalendarLink({ title, date, time, location, durationMinutes: ev.durationMinutes || null });
 
   // Check which voterKeys were already emailed (idempotency guard)
   const notifiedSnap = await db.ref(`emailNotified/${eventId}/poll_confirmed`).once('value');

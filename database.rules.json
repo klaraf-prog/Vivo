@@ -62,6 +62,10 @@
       ".read": false,
       ".write": false
     },
+    "guestMigrations": {
+      ".read": false,
+      ".write": false
+    },
     "friends": {
       "$uid": {
         ".read": "$uid === auth.uid",

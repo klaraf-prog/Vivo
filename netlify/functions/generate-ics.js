@@ -36,11 +36,12 @@ exports.handler = async (event) => {
   const icsContent = generateICS({
     eventId,
     title,
-    date:        ev.date,
-    time:        ev.time || null,
-    location:    ev.location || null,
-    description: ev.description || null,
+    date:            ev.date,
+    time:            ev.time || null,
+    location:        ev.location || null,
+    description:     ev.description || null,
     eventUrl,
+    durationMinutes: ev.durationMinutes || null,
   });
 
   const filename = (ev.title || 'event').replace(/[^a-z0-9]+/gi, '-').toLowerCase() + '.ics';

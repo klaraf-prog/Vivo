@@ -46,22 +46,29 @@ exports.handler = async (event) => {
     return json(403, { error: 'Access denied' });
   }
 
-  // Verify or register guestSecret.
-  // The secret hash is stored admin-side — clients can only write profiles, not read secrets.
+  // Verify or register guestSecret — atomically via RTDB transaction.
+  // This prevents a race where two parallel first-writes both see null and both succeed.
   const secretHash = crypto.createHash('sha256').update(guestSecret).digest('hex');
-  const secretRef = db.ref(`guestSecrets/${eventId}/${guestId}`);
-  const secretSnap = await secretRef.once('value');
-
-  if (!secretSnap.exists()) {
-    // First write: register this guest's secret hash
-    await secretRef.set({ hash: secretHash, ts: Date.now() });
-  } else {
-    // Subsequent writes: verify secret matches stored hash
-    const stored = secretSnap.val();
-    if (!stored || stored.hash !== secretHash) {
-      return json(403, { error: 'Access denied' });
-    }
+  const secretRef  = db.ref(`guestSecrets/${eventId}/${guestId}`);
+  let allowed = false;
+  try {
+    const txResult = await secretRef.transaction(current => {
+      if (current === null) {
+        allowed = true;
+        return { hash: secretHash, ts: Date.now() }; // first-write-registers
+      }
+      if (current && current.hash === secretHash) {
+        allowed = true;
+        return current; // correct secret — no change needed
+      }
+      return undefined; // abort: wrong secret
+    });
+    if (!txResult.committed) allowed = false;
+  } catch (e) {
+    console.error('[guest-profile] secret transaction error:', e.message);
+    return json(503, { error: 'Service temporarily unavailable' });
   }
+  if (!allowed) return json(403, { error: 'Access denied' });
 
   await db.ref(`guestProfiles/${eventId}/${guestId}`).set({
     name:  name.trim().slice(0, 100),

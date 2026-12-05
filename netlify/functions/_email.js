@@ -150,7 +150,9 @@ async function _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyK
     'accept':       'application/json',
   };
   if (idempotencyKey) {
-    // Brevo deduplication: same X-Mailin-custom value within a short window skips re-send
+    // X-Mailin-custom: custom tag for Brevo dashboard filtering/tracking only.
+    // It does NOT prevent duplicate sends. Deduplication is handled by the
+    // emailQueue transaction in poll-confirm.js / email-retry.js.
     headers['X-Mailin-custom'] = String(idempotencyKey).slice(0, 255);
   }
 

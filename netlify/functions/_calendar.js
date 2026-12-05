@@ -19,19 +19,28 @@ function _dtStart(date, time) {
   return `DTSTART;TZID=Europe/Berlin:${y}${m}${d}T${h}${min}00`;
 }
 
-function _dtEnd(date, time) {
+// Compute end datetime given start date, optional time, and duration in minutes.
+// Falls back to 120 minutes when durationMinutes is falsy.
+function _dtEnd(date, time, durationMinutes) {
+  const dur = (durationMinutes && durationMinutes > 0) ? durationMinutes : 120;
   const [y, m, d] = date.split('-').map(Number);
   if (!time) {
-    const dt = new Date(y, m - 1, d + 1);
-    return `DTEND;VALUE=DATE:${dt.getFullYear()}${_pad(dt.getMonth() + 1)}${_pad(dt.getDate())}`;
+    // All-day: advance by ceil(dur / 1440) days (minimum 1 day)
+    const days = Math.max(1, Math.ceil(dur / 1440));
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    return `DTEND;VALUE=DATE:${dt.getUTCFullYear()}${_pad(dt.getUTCMonth() + 1)}${_pad(dt.getUTCDate())}`;
   }
   const [h, min] = time.split(':').map(Number);
-  const endH = h + 2;
-  if (endH < 24) {
-    return `DTEND;TZID=Europe/Berlin:${y}${_pad(m)}${_pad(d)}T${_pad(endH)}${_pad(min)}00`;
+  const startMins = h * 60 + min;
+  const endMins   = startMins + dur;
+  const endH      = Math.floor(endMins / 60) % 24;
+  const endM      = endMins % 60;
+  const extraDays = Math.floor(endMins / 1440);
+  if (extraDays === 0) {
+    return `DTEND;TZID=Europe/Berlin:${y}${_pad(m)}${_pad(d)}T${_pad(endH)}${_pad(endM)}00`;
   }
-  const dt = new Date(y, m - 1, d + 1);
-  return `DTEND;TZID=Europe/Berlin:${dt.getFullYear()}${_pad(dt.getMonth() + 1)}${_pad(dt.getDate())}T${_pad(endH - 24)}${_pad(min)}00`;
+  const dt = new Date(Date.UTC(y, m - 1, d + extraDays));
+  return `DTEND;TZID=Europe/Berlin:${dt.getUTCFullYear()}${_pad(dt.getUTCMonth() + 1)}${_pad(dt.getUTCDate())}T${_pad(endH)}${_pad(endM)}00`;
 }
 
 // RFC 5545 §3.1: fold lines longer than 75 octets
@@ -47,10 +56,10 @@ function _fold(line) {
 /**
  * Generates an ICS string for a confirmed event.
  * Does NOT include attendee PII.
- * @param {{ eventId, title, date, time?, location?, description?, eventUrl? }} opts
+ * @param {{ eventId, title, date, time?, location?, description?, eventUrl?, durationMinutes? }} opts
  * @returns {string}
  */
-function generateICS({ eventId, title, date, time, location, description, eventUrl }) {
+function generateICS({ eventId, title, date, time, location, description, eventUrl, durationMinutes }) {
   const uid = `${eventId}-${date.replace(/-/g, '')}@someday.app`;
   const now = new Date().toISOString().replace(/[-:.Z]/g, '').slice(0, 15) + 'Z';
   const lines = [
@@ -63,7 +72,7 @@ function generateICS({ eventId, title, date, time, location, description, eventU
     _fold(`UID:${uid}`),
     `DTSTAMP:${now}`,
     _fold(_dtStart(date, time || null)),
-    _fold(_dtEnd(date, time || null)),
+    _fold(_dtEnd(date, time || null, durationMinutes || null)),
     _fold(`SUMMARY:${_escICS(title)}`),
     location ? _fold(`LOCATION:${_escICS(location)}`) : null,
     description ? _fold(`DESCRIPTION:${_escICS(description)}`) : null,
@@ -76,25 +85,31 @@ function generateICS({ eventId, title, date, time, location, description, eventU
 
 /**
  * Generates a Google Calendar "Add to Calendar" link.
- * @param {{ title, date, time?, location?, description? }} opts
+ * @param {{ title, date, time?, location?, description?, durationMinutes? }} opts
  * @returns {string}
  */
-function googleCalendarLink({ title, date, time, location, description }) {
+function googleCalendarLink({ title, date, time, location, description, durationMinutes }) {
+  const dur = (durationMinutes && durationMinutes > 0) ? durationMinutes : 120;
   const [y, m, d] = date.split('-').map(Number);
   let startStr, endStr;
   if (!time) {
     startStr = `${y}${_pad(m)}${_pad(d)}`;
-    const dt = new Date(y, m - 1, d + 1);
-    endStr = `${dt.getFullYear()}${_pad(dt.getMonth() + 1)}${_pad(dt.getDate())}`;
+    const days = Math.max(1, Math.ceil(dur / 1440));
+    const dt = new Date(Date.UTC(y, m - 1, d + days));
+    endStr = `${dt.getUTCFullYear()}${_pad(dt.getUTCMonth() + 1)}${_pad(dt.getUTCDate())}`;
   } else {
     const [h, min] = time.split(':').map(Number);
     startStr = `${y}${_pad(m)}${_pad(d)}T${_pad(h)}${_pad(min)}00`;
-    const endH = h + 2;
-    if (endH < 24) {
-      endStr = `${y}${_pad(m)}${_pad(d)}T${_pad(endH)}${_pad(min)}00`;
+    const startMins = h * 60 + min;
+    const endMins   = startMins + dur;
+    const endH      = Math.floor(endMins / 60) % 24;
+    const endM      = endMins % 60;
+    const extraDays = Math.floor(endMins / 1440);
+    if (extraDays === 0) {
+      endStr = `${y}${_pad(m)}${_pad(d)}T${_pad(endH)}${_pad(endM)}00`;
     } else {
-      const dt = new Date(y, m - 1, d + 1);
-      endStr = `${dt.getFullYear()}${_pad(dt.getMonth() + 1)}${_pad(dt.getDate())}T${_pad(endH - 24)}${_pad(min)}00`;
+      const dt = new Date(Date.UTC(y, m - 1, d + extraDays));
+      endStr = `${dt.getUTCFullYear()}${_pad(dt.getUTCMonth() + 1)}${_pad(dt.getUTCDate())}T${_pad(endH)}${_pad(endM)}00`;
     }
   }
   const params = new URLSearchParams({
