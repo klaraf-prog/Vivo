@@ -23,6 +23,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script src="/firebase-config.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head><body><div id="app"></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script><script>
 let A=[];let _activitiesLoaded=false;let _planModal=null;
@@ -242,15 +243,15 @@ async function _loadActivities() {
 // Signs users in/out; loads personal RTDB data via /.netlify/functions/user-data.
 // Falls back gracefully when unauthenticated or when the endpoint is unavailable.
 
-const _fbConfig = {
-  apiKey:            'AIzaSyDmBJKoZm_kLX46oAPXP2ESLzhFu_vH8ks',
-  authDomain:        'someday-3edba.firebaseapp.com',
-  databaseURL:       'https://someday-3edba-default-rtdb.europe-west1.firebasedatabase.app',
-  projectId:         'someday-3edba',
-  storageBucket:     'someday-3edba.firebasestorage.app',
-  messagingSenderId: '285368620065',
-  appId:             '1:285368620065:web:16b7edf8be558454197f60',
-};
+// Firebase config is injected at build time by scripts/gen-firebase-config.js.
+// FAIL-CLOSED: if the config is missing, the app refuses to start rather than
+// accidentally connecting to a wrong Firebase project.
+if (!window.__FIREBASE_CONFIG__ || !window.__FIREBASE_CONFIG__.projectId) {
+  document.body.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#b91c1c;padding:2rem;text-align:center';
+  document.body.textContent = 'Konfigurationsfehler: Firebase-Konfiguration fehlt. Bitte Deployment prüfen.';
+  throw new Error('[someday] firebase-config.js not loaded or incomplete — build misconfigured');
+}
+const _fbConfig = window.__FIREBASE_CONFIG__;
 
 let _fbApp  = null;
 let _fbAuth = null;

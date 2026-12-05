@@ -192,6 +192,21 @@ async function _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyK
  */
 async function sendPollConfirmedEmail({ to, name, eventTitle, date, time, location, eventUrl,
                                         idempotencyKey, googleCalUrl, icsUrl }) {
+  // Staging email isolation: if EMAIL_STAGING_ALLOWLIST is set, only send to
+  // explicitly listed addresses. Set to 'BLOCK_ALL' to suppress all sends.
+  // This env var must NEVER be set in the Production deploy context.
+  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
+  if (allowlist !== undefined) {
+    const permitted = allowlist === 'BLOCK_ALL'
+      ? []
+      : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    if (!permitted.includes(to.toLowerCase())) {
+      console.warn(`[email] STAGING: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
+      return { skipped: true, stagingBlocked: true };
+    }
+    console.log(`[email] STAGING: send to <${to}> permitted by allowlist`);
+  }
+
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {
     console.warn('[email] BREVO_API_KEY not set — skipping email');

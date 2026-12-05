@@ -649,6 +649,7 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="/firebase-config.js"></script>
 
 <script>
 // ── Taxonomy constants (mirrored from _taxonomy.js for browser use) ──
@@ -684,16 +685,14 @@ const _ALL_TAG_IDS = new Set(Object.keys(_TAG_LABELS));
 </script>
 <script>
 // ── Firebase init ────────────────────────────────────────────────
-const firebaseConfig = {
-  apiKey:            "AIzaSyDmBJKoZm_kLX46oAPXP2ESLzhFu_vH8ks",
-  authDomain:        "someday-3edba.firebaseapp.com",
-  databaseURL:       "https://someday-3edba-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId:         "someday-3edba",
-  storageBucket:     "someday-3edba.firebasestorage.app",
-  messagingSenderId: "285368620065",
-  appId:             "1:285368620065:web:16b7edf8be558454197f60"
-};
-firebase.initializeApp(firebaseConfig);
+// Config injected at build time by scripts/gen-firebase-config.js.
+// FAIL-CLOSED: missing config aborts rather than connecting to a wrong project.
+if (!window.__FIREBASE_CONFIG__ || !window.__FIREBASE_CONFIG__.projectId) {
+  document.body.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#b91c1c;padding:2rem;text-align:center';
+  document.body.textContent = 'Konfigurationsfehler: Firebase-Konfiguration fehlt. Bitte Deployment prüfen.';
+  throw new Error('[someday:admin] firebase-config.js not loaded or incomplete — build misconfigured');
+}
+firebase.initializeApp(window.__FIREBASE_CONFIG__);
 const auth = firebase.auth();
 const db   = firebase.database();
 
