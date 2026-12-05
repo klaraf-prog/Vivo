@@ -2410,6 +2410,20 @@ function _authEventPage() {
   const goingCount = rsvpList.filter(r => r.status === 'dabei').length;
   const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
   const evWithId = { ...ev, id };
+  const _invTok = ev.inviteToken || null;
+  const _invUrl = isCreator && _invTok
+    ? (window.location.origin + '/?e=' + encodeURIComponent(id) + '&t=' + encodeURIComponent(_invTok))
+    : null;
+  const shareSection = _invUrl ? `
+    <div style="margin:12px 0;padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px">
+      <p class="small" style="margin:0 0 10px;font-weight:700;color:#287e43">Einladungslink teilen</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn secondary" style="flex:1;min-width:130px;font-size:13px;padding:11px 14px"
+          onclick="_copyEventInviteLink('${esc(id)}')">🔗 Link kopieren</button>
+        <button class="btn secondary" style="flex:1;min-width:130px;font-size:13px;padding:11px 14px;background:#25D366;border-color:#1aab55;color:#fff"
+          onclick="_shareEventWhatsApp('${esc(id)}')">WhatsApp teilen</button>
+      </div>
+    </div>` : '';
   const cancelledBanner = ev.cancelled
     ? `<div style="background:#fce8e8;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#c0392b;font-weight:600;font-size:14px">Termin abgesagt</div>`
     : '';
@@ -2439,10 +2453,62 @@ function _authEventPage() {
       ${ev.details ? `<p>${esc(ev.details)}</p>` : ''}
       <div class="small">${goingCount} going · Your RSVP: ${esc(label)}</div>
     </div>
+    ${shareSection}
     ${rsvpSection}
     <p class="footnote">Created by ${esc(ev.creatorName || '')}</p>
     ${cancelBtn}
   </div>`;
+}
+
+async function _copyEventInviteLink(eventId) {
+  const ev = (_userData && _userData.events) ? _userData.events[eventId] : null;
+  const token = ev && ev.inviteToken;
+  if (!token) { _showToast('Kein Einladungslink verfügbar', true); return; }
+  const url = window.location.origin + '/?e=' + encodeURIComponent(eventId) + '&t=' + encodeURIComponent(token);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: ev.title || 'Event', text: 'Einladung zu: ' + (ev.title || 'Event'), url });
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    _showToast('✓ Einladungslink kopiert!');
+  } catch {
+    window.prompt('Einladungslink kopieren:', url);
+  }
+}
+
+function _shareEventWhatsApp(eventId) {
+  const ev = (_userData && _userData.events) ? _userData.events[eventId] : null;
+  if (!ev || !ev.inviteToken) { _showToast('Kein Einladungslink verfügbar', true); return; }
+  const url = window.location.origin + '/?e=' + encodeURIComponent(eventId) + '&t=' + encodeURIComponent(ev.inviteToken);
+  const title = ((ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event')).trim();
+  const fmtDateLong = (date, time) => {
+    if (!date) return '';
+    try {
+      const d = new Date(date + 'T00:00:00');
+      const ds = d.toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+      return time ? ds + ' um ' + time + ' Uhr' : ds;
+    } catch { return date + (time ? ' um ' + time + ' Uhr' : ''); }
+  };
+  let msg;
+  if (ev.poll && ev.poll.active) {
+    msg = 'Hey! 😊 Ich würde gerne mit dir etwas planen: ' + title + '. Ich habe ein paar Terminvorschläge erstellt. Hier kannst du angeben, wann du Zeit hast: ' + url;
+  } else if (ev.date) {
+    msg = 'Hey! 😊 Ich möchte dich zu ' + title + ' am ' + fmtDateLong(ev.date, ev.time) + ' einladen. Hier findest du alle Infos und kannst zu- oder absagen: ' + url;
+  } else {
+    msg = 'Hey! 😊 Ich lade dich zu ' + title + ' ein: ' + url;
+  }
+  const link = document.createElement('a');
+  link.href = 'https://wa.me/?text=' + encodeURIComponent(msg);
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 function startGroupEvent(spaceId) {

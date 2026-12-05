@@ -82,8 +82,8 @@ exports.handler = async (event) => {
       }
       updates[`userEvents/${key}/${eventId}`] = 'dabei';
     } else if (val && val.name) {
-      // Anonymous voter with name
-      const isFirebaseUid = !key.startsWith('a_');
+      // Guest voter — key has 'g_' prefix, value is {name, ts}; never a Firebase UID
+      const isFirebaseUid = !key.startsWith('g_');
       const existingKey   = isFirebaseUid ? rsvpPushKey[key] : null;
       if (existingKey) {
         updates[`events/${eventId}/rsvps/${existingKey}/status`] = 'dabei';
@@ -106,7 +106,7 @@ exports.handler = async (event) => {
   const notifId = `notif_poll_${eventId}`;
   const notifUpdates = {};
   for (const [voterUid, val] of Object.entries(winVotes)) {
-    if (voterUid.startsWith('a_')) continue; // skip anonymous voters
+    if (val !== true) continue; // skip guest voters (val is {name,ts} for guests, true for auth users)
     if (voterUid === uid) continue; // don't notify the creator
     notifUpdates[`notifications/${voterUid}/${notifId}`] = {
       type: 'poll_confirmed',
