@@ -1,9 +1,11 @@
 'use strict';
 // Creator confirms a poll option: closes the poll, sets the event date/time,
-// promotes winning voters to 'dabei' RSVP.
+// promotes winning voters to 'dabei' RSVP, sends confirmation emails.
 // Writes: events/$id.date, events/$id.time, events/$id/poll.active=false,
 //         events/$id/poll.confirmedOption, events/$id/rsvps (promote winners)
+// Email idempotency: emailNotified/${eventId}/poll_confirmed/${voterKey} = timestamp
 const { initAdmin, verifyUserToken, json } = require('./_studio-shared');
+const { sendPollConfirmedEmail } = require('./_email');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}(:\d{2})?$/;
@@ -124,5 +126,77 @@ exports.handler = async (event) => {
     await db.ref().update(notifUpdates);
   }
 
+  // Send confirmation emails — fire-and-forget, never blocks the main response
+  _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, time }).catch(e => {
+    console.error('[poll-confirm] email dispatch error:', e.message);
+  });
+
   return json(200, { ok: true });
 };
+
+async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, time }) {
+  if (!process.env.RESEND_API_KEY) return;
+
+  const appOrigin = process.env.APP_ORIGIN || 'https://someday.app';
+  const eventUrl  = `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=`;
+  const title     = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
+  const location  = ev.location || null;
+
+  // Check which voterKeys were already emailed (idempotency)
+  const notifiedSnap = await db.ref(`emailNotified/${eventId}/poll_confirmed`).once('value');
+  const alreadyNotified = notifiedSnap.val() || {};
+
+  const emailQueue = [];
+
+  for (const [voterKey, val] of Object.entries(winVotes)) {
+    if (voterKey === uid) continue; // don't email the creator
+    if (alreadyNotified[voterKey]) continue; // already sent
+
+    if (val === true) {
+      // Authenticated user: get email from their RTDB profile
+      const profileSnap = await db.ref(`users/${voterKey}`).once('value');
+      const profile = profileSnap.val() || {};
+      if (profile.email) {
+        emailQueue.push({ voterKey, to: profile.email, name: profile.displayName || '' });
+      }
+    } else if (val && val.name) {
+      // Guest voter: voterKey is 'g_{guestId}', look up guestProfiles
+      const guestId = voterKey.slice(2); // strip 'g_' prefix
+      const guestSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
+      const guest = guestSnap.val();
+      if (guest && guest.email) {
+        // Build invite link so guest can access the confirmed event
+        const inviteTokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
+        const inviteToken = inviteTokenSnap.val() || '';
+        emailQueue.push({
+          voterKey,
+          to:   guest.email,
+          name: guest.name || val.name,
+          url:  eventUrl + encodeURIComponent(inviteToken),
+        });
+      }
+    }
+  }
+
+  if (emailQueue.length === 0) return;
+
+  const sentUpdates = {};
+  await Promise.all(emailQueue.map(async ({ voterKey, to, name, url }) => {
+    const result = await sendPollConfirmedEmail({
+      to,
+      name:       name || 'Gast',
+      eventTitle: ev.title || 'Event',
+      date,
+      time,
+      location,
+      eventUrl:   url || appOrigin,
+    });
+    if (result.ok || result.skipped) {
+      sentUpdates[`emailNotified/${eventId}/poll_confirmed/${voterKey}`] = Date.now();
+    }
+  }));
+
+  if (Object.keys(sentUpdates).length) {
+    await db.ref().update(sentUpdates);
+  }
+}

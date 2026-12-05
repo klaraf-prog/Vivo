@@ -56,7 +56,17 @@ exports.handler = async (event) => {
   ]);
 
   const events = {};
-  eventIds.forEach((id, i) => { const v = eventSnaps[i].val(); if (v) events[id] = v; });
+  eventIds.forEach((id, i) => {
+    const v = eventSnaps[i].val();
+    if (!v) return;
+    // Only return inviteToken to the event creator; all other attendees must not receive it
+    if (v.createdBy === uid) {
+      events[id] = v;
+    } else {
+      const { inviteToken: _omit, ...safeV } = v;
+      events[id] = safeV;
+    }
+  });
 
   const spaces = {};
   spaceIds.forEach((id, i) => { const v = spaceSnaps[i].val(); if (v) spaces[id] = v; });
