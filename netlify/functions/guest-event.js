@@ -8,7 +8,7 @@ const { initAdmin, json } = require('./_studio-shared');
 exports.handler = async (event) => {
   if (event.httpMethod !== 'GET') return json(405, { error: 'Method Not Allowed' });
 
-  const { eventId, token: inviteToken, guestId } = event.queryStringParameters || {};
+  const { eventId, token: inviteToken } = event.queryStringParameters || {};
   if (!eventId || typeof eventId !== 'string') return json(400, { error: 'eventId required' });
   if (!inviteToken || typeof inviteToken !== 'string') return json(400, { error: 'token required' });
 
@@ -31,14 +31,11 @@ exports.handler = async (event) => {
   // Issue a deterministic Firebase Custom Token for this invite link.
   // Using a hash of the token as the UID avoids unbounded anonymous-user creation
   // while remaining stable for repeated visits with the same link.
-  // The optional guestId claim binds the token to a specific guest identity so
-  // guest-profile can verify the caller owns the guestId they're writing to.
-  const GUEST_ID_RE = /^[a-z0-9]{7,30}$/i;
-  const safeGuestId = (guestId && GUEST_ID_RE.test(guestId)) ? guestId : null;
+  // The token only carries grantedEvent — guest identity is verified separately
+  // via guestSecret (see guest-profile.js), never via client-supplied claims.
   const guestUid    = 'guest_' + crypto.createHash('sha256').update(inviteToken).digest('hex').slice(0, 20);
   const customToken = await app.auth().createCustomToken(guestUid, {
     grantedEvent: eventId,
-    guestId: safeGuestId,
   });
 
   // Return event data without the inviteToken field

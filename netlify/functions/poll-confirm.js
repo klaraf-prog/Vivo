@@ -6,6 +6,7 @@
 // Email idempotency: emailNotified/${eventId}/poll_confirmed/${voterKey} = timestamp
 const { initAdmin, verifyUserToken, json } = require('./_studio-shared');
 const { sendPollConfirmedEmail } = require('./_email');
+const { googleCalendarLink } = require('./_calendar');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}(:\d{2})?$/;
@@ -138,11 +139,19 @@ exports.handler = async (event) => {
 };
 
 async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, time }) {
-  if (!process.env.RESEND_API_KEY) return;
+  if (!process.env.BREVO_API_KEY) return;
 
   const appOrigin = process.env.APP_ORIGIN || 'https://someday.app';
-  const eventUrl  = `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=`;
-  const location  = ev.location || null;
+  const eventUrlBase = `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=`;
+  const location = ev.location || null;
+  const title    = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
+
+  // Look up inviteToken once (used for guest email URLs and ICS links)
+  const inviteTokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
+  const inviteToken = inviteTokenSnap.val() || '';
+
+  // Pre-compute Google Calendar link (same for all recipients)
+  const calUrl = googleCalendarLink({ title, date, time, location });
 
   // Check which voterKeys were already emailed (idempotency guard)
   const notifiedSnap = await db.ref(`emailNotified/${eventId}/poll_confirmed`).once('value');
@@ -180,9 +189,9 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
       const profileSnap = await db.ref(`users/${voterKey}`).once('value');
       const profile = profileSnap.val() || {};
       if (profile.email) {
-        toSend.push({ voterKey, to: profile.email, name: profile.displayName || '' });
+        // Auth users: Google Calendar link only (no inviteToken for ICS link)
+        toSend.push({ voterKey, to: profile.email, name: profile.displayName || '', googleCalUrl: calUrl });
       } else {
-        // No email address — mark queue entry as skipped so we don't retry forever
         await db.ref(`emailQueue/${eventId}/${voterKey}`).set({ status: 'skipped', ts: Date.now() });
       }
     } else if (val && val.name) {
@@ -190,13 +199,15 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
       const guestSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
       const guest     = guestSnap.val();
       if (guest && guest.email) {
-        const inviteTokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
-        const inviteToken = inviteTokenSnap.val() || '';
+        const guestEventUrl = eventUrlBase + encodeURIComponent(inviteToken);
+        const icsUrl = `${appOrigin}/.netlify/functions/generate-ics?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(inviteToken)}`;
         toSend.push({
           voterKey,
-          to:   guest.email,
-          name: guest.name || val.name,
-          url:  eventUrl + encodeURIComponent(inviteToken),
+          to:          guest.email,
+          name:        guest.name || val.name,
+          url:         guestEventUrl,
+          googleCalUrl: calUrl,
+          icsUrl,
         });
       } else {
         await db.ref(`emailQueue/${eventId}/${voterKey}`).set({ status: 'skipped', ts: Date.now() });
@@ -206,15 +217,18 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
 
   if (toSend.length === 0) return;
 
-  await Promise.all(toSend.map(async ({ voterKey, to, name, url }) => {
+  await Promise.all(toSend.map(async ({ voterKey, to, name, url, googleCalUrl: gCalUrl, icsUrl }) => {
     const result = await sendPollConfirmedEmail({
       to,
-      name:       name || 'Gast',
-      eventTitle: ev.title || 'Event',
+      name:           name || 'Gast',
+      eventTitle:     ev.title || 'Event',
       date,
       time,
       location,
-      eventUrl:   url || appOrigin,
+      eventUrl:       url || appOrigin,
+      idempotencyKey: `${eventId}-${voterKey}-pollconfirmed`,
+      googleCalUrl:   gCalUrl || null,
+      icsUrl:         icsUrl || null,
     });
     if (result.ok || result.skipped) {
       await db.ref().update({
@@ -222,7 +236,6 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
         [`emailQueue/${eventId}/${voterKey}`]: { status: 'sent', ts: Date.now() },
       });
     } else {
-      // Mark failed so the queue entry can be retried on the next invocation
       await db.ref(`emailQueue/${eventId}/${voterKey}`).set({
         status: 'failed', error: result.error || 'unknown', ts: Date.now(),
       });

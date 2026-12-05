@@ -1,14 +1,20 @@
 'use strict';
 // Saves or updates a guest's name and email for a given event.
-// Primary auth: Firebase ID token with grantedEvent + guestId claims (issued by guest-event.js).
-// Fallback auth: raw inviteToken in body (for clients that haven't signed in yet).
-// POST { eventId, guestId, name, email, inviteToken? }
+// Auth: Firebase ID token (grantedEvent claim) + guestSecret.
+// guestSecret is a 32-hex-char client-generated random stored in localStorage.
+// First write registers sha256(guestSecret) under guestSecrets/${eventId}/${guestId}.
+// Subsequent writes verify the secret matches the stored hash.
+// This prevents an attacker who knows a guestId (visible in poll vote keys) from
+// overwriting another guest's profile — they would need the 128-bit guestSecret too.
+// POST { eventId, guestId, name, email, guestSecret }
 // Writes: guestProfiles/${eventId}/${guestId}/{name, email, ts}
-// Security: guestProfiles not readable by clients (Firebase rules: .read false).
+//         guestSecrets/${eventId}/${guestId}/{hash, ts}  (admin-only, first write)
+const crypto = require('crypto');
 const { initAdmin, verifyUserToken, json } = require('./_studio-shared');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const GUEST_ID_RE = /^[a-z0-9]{7,30}$/i;
+const GUEST_SECRET_RE = /^[0-9a-f]{32}$/i;
 
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
@@ -16,32 +22,44 @@ exports.handler = async (event) => {
   let body;
   try { body = JSON.parse(event.body || '{}'); } catch { return json(400, { error: 'Invalid JSON' }); }
 
-  const { eventId, guestId, name, email, inviteToken } = body;
+  const { eventId, guestId, name, email, guestSecret } = body;
   if (!eventId || typeof eventId !== 'string' || eventId.length > 128) return json(400, { error: 'eventId invalid' });
-  if (!guestId || !GUEST_ID_RE.test(guestId)) return json(400, { error: 'guestId invalid (alphanumeric, 7–30 chars)' });
+  if (!guestId || !GUEST_ID_RE.test(guestId)) return json(400, { error: 'guestId invalid' });
   if (!name || typeof name !== 'string' || !name.trim()) return json(400, { error: 'name required' });
   if (!email || !EMAIL_RE.test(email)) return json(400, { error: 'email invalid' });
-  if (!inviteToken || typeof inviteToken !== 'string') return json(400, { error: 'inviteToken required' });
+  if (!guestSecret || !GUEST_SECRET_RE.test(guestSecret)) return json(400, { error: 'guestSecret required (32 hex chars)' });
 
   let app;
   try { app = initAdmin(); }
   catch (e) { return json(503, { error: 'Service temporarily unavailable.' }); }
   const db = app.database();
 
-  // Auth: prefer Firebase ID token (contains grantedEvent + guestId claims).
-  // Falls back to raw inviteToken for clients without an active Firebase session.
+  // Require Firebase ID token with grantedEvent claim.
+  // No fallback to inviteToken — that would allow any guest to overwrite any profile.
   const authHeader = event.headers['authorization'] || '';
-  if (authHeader && /^Bearer\s+\S/i.test(authHeader)) {
-    const { decoded, errorStatus } = await verifyUserToken(authHeader);
-    if (!decoded) return json(errorStatus === 503 ? 503 : 403, { error: 'Access denied' });
-    if (decoded.grantedEvent !== eventId || decoded.guestId !== guestId) {
-      return json(403, { error: 'Access denied' });
-    }
+  if (!authHeader || !/^Bearer\s+\S/i.test(authHeader)) {
+    return json(401, { error: 'Authorization header required' });
+  }
+  const { decoded, errorStatus } = await verifyUserToken(authHeader);
+  if (!decoded) return json(errorStatus === 503 ? 503 : 403, { error: 'Access denied' });
+  if (decoded.grantedEvent !== eventId) {
+    return json(403, { error: 'Access denied' });
+  }
+
+  // Verify or register guestSecret.
+  // The secret hash is stored admin-side — clients can only write profiles, not read secrets.
+  const secretHash = crypto.createHash('sha256').update(guestSecret).digest('hex');
+  const secretRef = db.ref(`guestSecrets/${eventId}/${guestId}`);
+  const secretSnap = await secretRef.once('value');
+
+  if (!secretSnap.exists()) {
+    // First write: register this guest's secret hash
+    await secretRef.set({ hash: secretHash, ts: Date.now() });
   } else {
-    if (!inviteToken || typeof inviteToken !== 'string') return json(400, { error: 'inviteToken required' });
-    const tokenSnap = await db.ref(`inviteTokens/${eventId}`).once('value');
-    if (!tokenSnap.exists() || tokenSnap.val() !== inviteToken) {
-      return json(403, { error: 'Invalid or expired invite token' });
+    // Subsequent writes: verify secret matches stored hash
+    const stored = secretSnap.val();
+    if (!stored || stored.hash !== secretHash) {
+      return json(403, { error: 'Access denied' });
     }
   }
 

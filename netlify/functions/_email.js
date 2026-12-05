@@ -1,16 +1,20 @@
 'use strict';
 // Internal email utility — NOT a Netlify function endpoint.
-// Uses Resend (already in package.json). Set RESEND_API_KEY and EMAIL_FROM env vars.
-// Idempotency: callers check emailNotified/... before calling to prevent duplicate sends.
-// A send failure does NOT throw — it returns { error } so callers can continue safely.
+// Provider: Brevo transactional email API (EU data storage, DPA available).
+// Set BREVO_API_KEY and EMAIL_FROM env vars.
+// Manual setup:
+//   1. Create account at https://app.brevo.com
+//   2. Verify sender domain in Settings → Senders & Domains
+//   3. Generate API key in Settings → API Keys → Create API Key
+//   4. Set BREVO_API_KEY env var in Netlify dashboard
+//   5. Optionally set EMAIL_FROM (default: 'Someday <noreply@someday.app>')
+// To switch providers: replace _callBrevoApi() with another provider's REST call.
+// The sendPollConfirmedEmail interface is the stable API.
 
-const { Resend } = require('resend');
+const { googleCalendarLink } = require('./_calendar');
 
-let _resend = null;
-function _getResend() {
-  if (!_resend) _resend = new Resend(process.env.RESEND_API_KEY);
-  return _resend;
-}
+const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+const EMAIL_TIMEOUT_MS = 9000;
 
 function _fmtDateDE(date, time) {
   if (!date) return '';
@@ -21,14 +25,37 @@ function _fmtDateDE(date, time) {
   } catch { return date + (time ? ' um ' + time + ' Uhr' : ''); }
 }
 
-function _buildPollConfirmedHtml({ name, eventTitle, dateLabel, location, eventUrl }) {
-  const safeTitle    = eventTitle.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeName     = (name || 'Gast').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeDate     = dateLabel.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeLocation = location ? location.replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
+function _esc(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function _buildPollConfirmedHtml({ name, eventTitle, dateLabel, location, eventUrl, googleCalUrl, icsUrl }) {
+  const safeTitle    = _esc(eventTitle);
+  const safeName     = _esc(name || 'Gast');
+  const safeDate     = _esc(dateLabel);
+  const safeLocation = _esc(location || '');
   const locationRow  = safeLocation
     ? `<tr><td style="padding:4px 0;color:#68786d;font-size:14px">📍 ${safeLocation}</td></tr>`
     : '';
+
+  const calSection = googleCalUrl ? `
+    <table cellpadding="0" cellspacing="0" style="margin-bottom:24px;width:100%">
+    <tr><td style="padding:0 0 10px;font-size:13px;font-weight:600;color:#183b28">Zum Kalender hinzufügen:</td></tr>
+    <tr><td>
+      <table cellpadding="0" cellspacing="0"><tr>
+        <td style="padding-right:8px">
+          <a href="${_esc(googleCalUrl)}" target="_blank"
+             style="display:inline-block;padding:10px 16px;font-size:13px;font-weight:600;color:#183b28;background:#e7f7e4;border-radius:8px;text-decoration:none">
+            📅 Google Kalender
+          </a>
+        </td>
+        ${icsUrl ? `<td><a href="${_esc(icsUrl)}" target="_blank"
+             style="display:inline-block;padding:10px 16px;font-size:13px;font-weight:600;color:#183b28;background:#e7f7e4;border-radius:8px;text-decoration:none">
+            📥 ICS (Apple / Outlook)
+          </a></td>` : ''}
+      </tr></table>
+    </td></tr>
+    </table>` : '';
 
   return `<!DOCTYPE html>
 <html lang="de">
@@ -78,16 +105,18 @@ function _buildPollConfirmedHtml({ name, eventTitle, dateLabel, location, eventU
     <!-- CTA Button -->
     <table cellpadding="0" cellspacing="0" style="margin-bottom:28px">
     <tr><td style="border-radius:10px;background:#65db70">
-      <a href="${eventUrl}" target="_blank"
+      <a href="${_esc(eventUrl)}" target="_blank"
          style="display:inline-block;padding:14px 28px;font-size:15px;font-weight:700;color:#183b28;text-decoration:none;letter-spacing:-.1px">
         Jetzt zu-&nbsp;oder absagen →
       </a>
     </td></tr>
     </table>
 
+    ${calSection}
+
     <p style="margin:0;font-size:13px;color:#98a89f;line-height:1.5">
       Falls der Button nicht funktioniert, kopiere diesen Link in deinen Browser:<br>
-      <a href="${eventUrl}" style="word-break:break-all">${eventUrl}</a>
+      <a href="${_esc(eventUrl)}" style="word-break:break-all">${_esc(eventUrl)}</a>
     </p>
   </td></tr>
 
@@ -107,37 +136,78 @@ function _buildPollConfirmedHtml({ name, eventTitle, dateLabel, location, eventU
 </html>`;
 }
 
+async function _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyKey }) {
+  const payload = {
+    sender:  { name: fromAddr.replace(/<[^>]+>/, '').trim() || 'Someday', email: (fromAddr.match(/<([^>]+)>/) || [, fromAddr])[1] },
+    to:      [{ email: to }],
+    subject,
+    htmlContent: html,
+  };
+
+  const headers = {
+    'api-key':      apiKey,
+    'Content-Type': 'application/json',
+    'accept':       'application/json',
+  };
+  if (idempotencyKey) {
+    // Brevo deduplication: same X-Mailin-custom value within a short window skips re-send
+    headers['X-Mailin-custom'] = String(idempotencyKey).slice(0, 255);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), EMAIL_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(BREVO_API_URL, {
+      method:  'POST',
+      headers,
+      body:    JSON.stringify(payload),
+      signal:  controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => String(res.status));
+      return { error: `Brevo HTTP ${res.status}: ${errText.slice(0, 200)}` };
+    }
+
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, id: data.messageId || data.id || null };
+  } catch (e) {
+    clearTimeout(timer);
+    if (e.name === 'AbortError') return { error: 'Email API timeout' };
+    return { error: e.message };
+  }
+}
+
 /**
- * Sends a poll-confirmed notification email.
- * Returns { ok: true, id } on success, { skipped: true } if no API key, or { error } on failure.
+ * Sends a poll-confirmed notification email via Brevo.
+ * Returns { ok, id } on success, { skipped: true } if no API key, or { error } on failure.
  * Never throws — callers must NOT let email failures block the main confirmation flow.
+ *
+ * @param {{ to, name, eventTitle, date, time?, location?, eventUrl,
+ *           idempotencyKey?, googleCalUrl?, icsUrl? }} opts
  */
-async function sendPollConfirmedEmail({ to, name, eventTitle, date, time, location, eventUrl }) {
-  if (!process.env.RESEND_API_KEY) {
-    console.warn('[email] RESEND_API_KEY not set — skipping email');
+async function sendPollConfirmedEmail({ to, name, eventTitle, date, time, location, eventUrl,
+                                        idempotencyKey, googleCalUrl, icsUrl }) {
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) {
+    console.warn('[email] BREVO_API_KEY not set — skipping email');
     return { skipped: true };
   }
 
   try {
-    const resend     = _getResend();
-    const dateLabel  = _fmtDateDE(date, time);
-    const html       = _buildPollConfirmedHtml({ name, eventTitle, dateLabel, location, eventUrl });
-    const subject    = `Dein Termin steht fest! – ${eventTitle}`;
-    const fromAddr   = process.env.EMAIL_FROM || 'Someday <noreply@someday.app>';
-
-    const { data, error } = await resend.emails.send({
-      from:    fromAddr,
-      to:      [to],
-      subject,
-      html,
+    const dateLabel = _fmtDateDE(date, time);
+    const calUrl    = googleCalUrl || googleCalendarLink({ title: eventTitle, date, time, location });
+    const html      = _buildPollConfirmedHtml({
+      name, eventTitle, dateLabel, location, eventUrl,
+      googleCalUrl: calUrl,
+      icsUrl:       icsUrl || null,
     });
+    const subject  = `Dein Termin steht fest! – ${eventTitle}`;
+    const fromAddr = process.env.EMAIL_FROM || 'Someday <noreply@someday.app>';
 
-    if (error) {
-      console.error('[email] Resend error:', error.message || error);
-      return { error: String(error.message || error) };
-    }
-
-    return { ok: true, id: data?.id };
+    return await _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyKey });
   } catch (e) {
     console.error('[email] unexpected error:', e.message);
     return { error: e.message };

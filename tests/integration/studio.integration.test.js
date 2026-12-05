@@ -49,6 +49,7 @@ beforeAll(async () => {
   });
   process.env.FIREBASE_RTDB_URL = `http://127.0.0.1:9000/?ns=demo-vivo-test`;
   process.env.STUDIO_RESEARCHER_KEY = 'integration_test_key';
+  process.env.RESEARCHER_KEY_ENABLED = 'true';
 
   // Reset singleton in _studio-shared so it picks up emulator env
   const shared = require('../../netlify/functions/_studio-shared');
@@ -72,6 +73,7 @@ afterAll(async () => {
   delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   delete process.env.FIREBASE_RTDB_URL;
   delete process.env.STUDIO_RESEARCHER_KEY;
+  delete process.env.RESEARCHER_KEY_ENABLED;
 });
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

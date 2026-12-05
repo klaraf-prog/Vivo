@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 
 const PROJECT_ID = 'vivo-mvp-rules-test';
-const RULES_PATH = path.join(__dirname, '..', 'database.rules.proposed.json');
+const RULES_PATH = path.join(__dirname, '..', '..', 'database.rules.proposed.json');
 
 let testEnv;
 

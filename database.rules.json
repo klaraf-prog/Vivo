@@ -58,6 +58,10 @@
       ".read": false,
       ".write": false
     },
+    "guestSecrets": {
+      ".read": false,
+      ".write": false
+    },
     "friends": {
       "$uid": {
         ".read": "$uid === auth.uid",

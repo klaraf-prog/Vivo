@@ -299,14 +299,16 @@ describe('Integration: space-create', () => {
     expect(res.statusCode).toBe(201);
     const body = parseBody(res);
 
-    const [spSnap, graceSnap, ghostSnap] = await Promise.all([
+    // space-create uses invite model: extra members get spaceInvites, not direct membership
+    const [spSnap, graceInviteSnap, ghostInviteSnap] = await Promise.all([
       db.ref(`spaces/${body.spaceId}`).once('value'),
-      db.ref(`userSpaces/${grace.uid}/${body.spaceId}`).once('value'),
-      db.ref(`userSpaces/ghost_nonexistent/${body.spaceId}`).once('value'),
+      db.ref(`spaceInvites/${grace.uid}/${body.spaceId}`).once('value'),
+      db.ref(`spaceInvites/ghost_nonexistent/${body.spaceId}`).once('value'),
     ]);
-    expect(spSnap.val().members[grace.uid]).toBe(true);
-    expect(graceSnap.val()).toBe(true);
-    expect(ghostSnap.exists()).toBe(false);
+    expect(spSnap.val().members[frank.uid]).toBe(true); // only creator is a direct member
+    expect(graceInviteSnap.exists()).toBe(true);         // grace received an invite
+    expect(ghostInviteSnap.exists()).toBe(false);        // ghost skipped (non-existent)
+    expect(body.invitesSent).toBe(1);
   }, 10000);
 
   test('rejects empty name', async () => {

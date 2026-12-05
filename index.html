@@ -1095,6 +1095,21 @@ function getGuestId(eventId) {
   return id;
 }
 
+// Returns a 32-hex-char secret for this guest+event pair, generated once and stored in localStorage.
+// Its hash is registered server-side on first profile write (see guest-profile.js).
+// Keeps the same secret across page reloads so the guest can update their profile.
+function getGuestSecret(eventId) {
+  const key = 'vivo_guest_secret_' + eventId;
+  let secret = localStorage.getItem(key);
+  if (!secret) {
+    const arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    secret = Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(key, secret);
+  }
+  return secret;
+}
+
 // Returns the invite token for a given event from URL params or localStorage.
 function _getStoredInviteToken(eventId) {
   const params = new URLSearchParams(window.location.search);
@@ -1172,6 +1187,79 @@ function renderPollOptions() {
     </div>`).join('');
 }
 
+// ── Calendar helpers ──────────────────────────────────────────────────────────
+
+function _clientGoogleCalUrl(title, date, time, location, description) {
+  function pad(n) { return String(n).padStart(2, '0'); }
+  const [y, m, d] = date.split('-').map(Number);
+  let startStr, endStr;
+  if (!time) {
+    startStr = `${y}${pad(m)}${pad(d)}`;
+    const dt = new Date(y, m - 1, d + 1);
+    endStr = `${dt.getFullYear()}${pad(dt.getMonth()+1)}${pad(dt.getDate())}`;
+  } else {
+    const [h, min] = time.split(':').map(Number);
+    startStr = `${y}${pad(m)}${pad(d)}T${pad(h)}${pad(min)}00`;
+    const endH = h + 2;
+    if (endH < 24) {
+      endStr = `${y}${pad(m)}${pad(d)}T${pad(endH)}${pad(min)}00`;
+    } else {
+      const dt = new Date(y, m - 1, d + 1);
+      endStr = `${dt.getFullYear()}${pad(dt.getMonth()+1)}${pad(dt.getDate())}T${pad(endH-24)}${pad(min)}00`;
+    }
+  }
+  const params = new URLSearchParams({ action: 'TEMPLATE', text: title || '', dates: `${startStr}/${endStr}` });
+  if (location) params.append('location', location);
+  if (description) params.append('details', description);
+  return 'https://calendar.google.com/calendar/render?' + params.toString();
+}
+
+function _downloadICSForEvent(eventId, date, time, location, title, emoji) {
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function escICS(s) {
+    return String(s||'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');
+  }
+  const fullTitle = (emoji ? emoji + ' ' : '') + (title || 'Event');
+  const [y, m, d] = date.split('-').map(Number);
+  let dtStart, dtEnd;
+  if (time) {
+    const [h, min] = time.split(':').map(Number);
+    dtStart = `DTSTART;TZID=Europe/Berlin:${y}${pad(m)}${pad(d)}T${pad(h)}${pad(min)}00`;
+    const endH = h + 2;
+    if (endH < 24) {
+      dtEnd = `DTEND;TZID=Europe/Berlin:${y}${pad(m)}${pad(d)}T${pad(endH)}${pad(min)}00`;
+    } else {
+      const dt = new Date(y, m - 1, d + 1);
+      dtEnd = `DTEND;TZID=Europe/Berlin:${dt.getFullYear()}${pad(dt.getMonth()+1)}${pad(dt.getDate())}T${pad(endH-24)}${pad(min)}00`;
+    }
+  } else {
+    dtStart = `DTSTART;VALUE=DATE:${y}${pad(m)}${pad(d)}`;
+    const dt = new Date(y, m - 1, d + 1);
+    dtEnd = `DTEND;VALUE=DATE:${dt.getFullYear()}${pad(dt.getMonth()+1)}${pad(dt.getDate())}`;
+  }
+  const uid = `${eventId}-${date.replace(/-/g,'')}@someday.app`;
+  const now = new Date().toISOString().replace(/[-:.Z]/g,'').slice(0,15) + 'Z';
+  const ics = [
+    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Someday//SomeDayApp//DE',
+    'CALSCALE:GREGORIAN','METHOD:PUBLISH','BEGIN:VEVENT',
+    `UID:${uid}`, `DTSTAMP:${now}`, dtStart, dtEnd,
+    `SUMMARY:${escICS(fullTitle)}`,
+    location ? `LOCATION:${escICS(location)}` : null,
+    'END:VEVENT','END:VCALENDAR',
+  ].filter(Boolean).join('\r\n');
+  const blob = new Blob([ics], { type: 'text/calendar' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href = url;
+  a.download = (title || 'event').replace(/[^a-z0-9]+/gi,'-').toLowerCase() + '.ics';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 function buildPollSection(ev) {
   if (!ev || !ev.poll) return '';
   const poll = ev.poll;
@@ -1198,10 +1286,28 @@ function buildPollSection(ev) {
           }).join('')}
         </div>
       </div>` : '';
+    const confirmedDate = opt ? opt.date : ev.date;
+    const confirmedTime = (opt ? opt.time : ev.time) || null;
+    const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
+    const gCalUrl  = confirmedDate
+      ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.description || null)
+      : null;
+    const calendarButtons = confirmedDate ? `
+      <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+        <button class="btn secondary" style="font-size:13px;padding:8px 14px"
+          onclick="_downloadICSForEvent('${esc(ev.id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">
+          📥 ICS
+        </button>
+        <a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer"
+          class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">
+          📅 Google Kalender
+        </a>
+      </div>` : '';
     return `<h2 class="section">${_t('poll_section_title')}</h2>
     <div class="poll-card confirmed">
       <div class="poll-card-date">${_t('poll_confirmed_toast').split('!')[0]}:
-        ${_fmtPollDate(opt ? opt.date : ev.date, opt ? opt.time : ev.time)}</div>
+        ${_fmtPollDate(confirmedDate, confirmedTime)}</div>
+      ${calendarButtons}
       ${rsvpButtons}
     </div>`;
   }
@@ -1318,16 +1424,18 @@ async function togglePollVote(eventId, optionId) {
     const guestEmail = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
     if (guestEmail) {
       localStorage.setItem('vivo_guest_email', guestEmail);
-      // Pass Firebase ID token when available — server verifies guestId claim,
-      // preventing one guest from overwriting another's profile.
+      // Profile writes require Firebase auth (grantedEvent claim) + guestSecret.
+      // The guestSecret is 128-bit random generated once per guest+event in localStorage.
+      // Its hash is stored server-side on first write to prevent impersonation.
       const _doSaveProfile = async () => {
-        const headers = { 'Content-Type': 'application/json' };
-        if (_currentUser && _isGuestSession) {
-          try { headers['Authorization'] = 'Bearer ' + await _currentUser.getIdToken(); } catch {}
-        }
+        if (!_currentUser || !_isGuestSession) return { ok: false }; // require guest Firebase session
+        let idToken;
+        try { idToken = await _currentUser.getIdToken(); } catch { return { ok: false }; }
+        const guestSecret = getGuestSecret(eventId);
         return fetch('/.netlify/functions/guest-profile', {
-          method: 'POST', headers,
-          body: JSON.stringify({ eventId, guestId, name, email: guestEmail, inviteToken }),
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+          body: JSON.stringify({ eventId, guestId, name, email: guestEmail, guestSecret }),
         });
       };
       _doSaveProfile().catch(() => {});
@@ -3130,13 +3238,15 @@ async function _handleInviteLink() {
   // Persist token so subsequent function calls (votes, RSVP) can retrieve it
   try { localStorage.setItem('vivo_invite_' + eventId, token); } catch {}
 
-  // Stable per-event guest ID — generated/retrieved before the server call so
-  // it can be embedded in the custom token as a claim (guestId binding).
-  const guestId = getGuestId(eventId);
+  // Generate/retrieve stable per-event guest identity and secret.
+  // guestId is used for vote keys; guestSecret verifies profile writes (see guest-profile.js).
+  // Neither is embedded in the custom token — identity binding is via guestSecret, not token claims.
+  getGuestId(eventId);    // ensure localStorage entry exists
+  getGuestSecret(eventId); // ensure localStorage entry exists
 
   try {
     const res = await fetch(
-      `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}&guestId=${encodeURIComponent(guestId)}`
+      `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}`
     );
     if (!res.ok) {
       console.warn('[someday] invite link invalid:', res.status);
@@ -3150,7 +3260,7 @@ async function _handleInviteLink() {
     if (data.customToken && _fbAuth) {
       try {
         await _fbAuth.signInWithCustomToken(data.customToken);
-        _isGuestSession = true; // keep guest path active in togglePollVote
+        _isGuestSession = true; // activates guestSecret-authenticated profile writes
       } catch (e) { console.warn('[someday] guest Firebase sign-in error:', e.message); }
     }
 
