@@ -70,11 +70,13 @@ exports.handler = async (event) => {
   }
   if (!allowed) return json(403, { error: 'Access denied' });
 
+  const uid = decoded.uid;
   await db.ref(`guestProfiles/${eventId}/${guestId}`).set({
     name:  name.trim().slice(0, 100),
     email: email.toLowerCase().trim().slice(0, 200),
     ts:    Date.now(),
   });
+  await db.ref(`guestProfiles/${eventId}/_uid_map/${uid}`).set(guestId);
 
   return json(200, { ok: true });
 };

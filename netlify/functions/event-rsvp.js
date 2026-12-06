@@ -3,7 +3,10 @@
 // Writes: userEvents/$uid/$eventId = status
 //         events/$eventId/rsvps/$rsvpKey = { name, status, userId, ts }
 // Status values: 'dabei' | 'vielleicht' | 'nein'
+// For guests (grantedEvent claim): name is read from guestProfiles via _uid_map.
+// Sends idempotent RSVP confirmation email for 'dabei' guest RSVPs.
 const { initAdmin, verifyUserToken, json } = require('./_studio-shared');
+const { sendPollConfirmedEmail }           = require('./_email');
 
 const VALID_STATUSES = new Set(['dabei', 'vielleicht', 'nein']);
 
@@ -23,23 +26,24 @@ exports.handler = async (event) => {
   if (!eventId) return json(400, { error: 'eventId required' });
   if (!VALID_STATUSES.has(status)) return json(400, { error: 'status must be dabei|vielleicht|nein' });
 
-  const uid = decoded.uid;
-  const db  = initAdmin().database();
+  const uid     = decoded.uid;
+  const isGuest = decoded.grantedEvent === eventId;
+  const db      = initAdmin().database();
 
   // Verify the event exists
   const evSnap = await db.ref(`events/${eventId}`).once('value');
   if (!evSnap.exists()) return json(404, { error: 'Event not found' });
 
-  // Access check: must be creator, have a grantedEvent claim, have been invited,
-  // or already have an RSVP entry
   const ev = evSnap.val();
-  if (ev.createdBy !== uid && decoded.grantedEvent !== eventId) {
+
+  // Access check: creator and guests with grantedEvent claim are always allowed;
+  // others must have a personal invite, an existing RSVP, or space membership.
+  if (ev.createdBy !== uid && !isGuest) {
     const [inviteSnap, existingRsvpSnap] = await Promise.all([
       db.ref(`invites/${uid}/${eventId}`).once('value'),
       db.ref(`userEvents/${uid}/${eventId}`).once('value'),
     ]);
     if (!inviteSnap.exists() && !existingRsvpSnap.exists()) {
-      // Last resort: allow if the event appears in any space the user is a member of
       const userSpacesSnap = await db.ref(`userSpaces/${uid}`).once('value');
       const memberSpaceIds = Object.keys(userSpacesSnap.val() || {});
       const spEvSnaps = await Promise.all(
@@ -51,21 +55,63 @@ exports.handler = async (event) => {
     }
   }
 
-  const profile   = (await db.ref(`users/${uid}`).once('value')).val() || {};
-  const guestName = typeof body.guestName === 'string' ? body.guestName.trim().slice(0, 100) : '';
-  const name      = profile.displayName || guestName || decoded.email || uid;
+  // Resolve display name: for guests, look up server-side validated profile
+  let name;
+  let guestId    = null;
+  let guestEmail = null;
+  if (isGuest) {
+    const uidMapSnap = await db.ref(`guestProfiles/${eventId}/_uid_map/${uid}`).once('value');
+    guestId = uidMapSnap.val();
+    if (guestId) {
+      const gpSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
+      const gp     = gpSnap.val();
+      name       = (gp && gp.name)  || 'Gast';
+      guestEmail = (gp && gp.email) || null;
+    } else {
+      name = 'Gast';
+    }
+  } else {
+    const profile = (await db.ref(`users/${uid}`).once('value')).val() || {};
+    name = profile.displayName || decoded.email || 'Gast';
+  }
 
   // Find existing RSVP key for this user, or create new
-  const rsvpsSnap = await db.ref(`events/${eventId}/rsvps`).once('value');
-  const rsvps     = rsvpsSnap.val() || {};
+  const rsvpsSnap   = await db.ref(`events/${eventId}/rsvps`).once('value');
+  const rsvps       = rsvpsSnap.val() || {};
   const existingKey = Object.entries(rsvps).find(([, r]) => r.userId === uid)?.[0];
 
-  const rsvpKey  = existingKey || db.ref(`events/${eventId}/rsvps`).push().key;
-  const updates  = {
-    [`userEvents/${uid}/${eventId}`]:             status,
-    [`events/${eventId}/rsvps/${rsvpKey}`]:       { name, status, userId: uid, ts: Date.now() },
+  const rsvpKey = existingKey || db.ref(`events/${eventId}/rsvps`).push().key;
+  const updates = {
+    [`userEvents/${uid}/${eventId}`]:       status,
+    [`events/${eventId}/rsvps/${rsvpKey}`]: { name, status, userId: uid, ts: Date.now() },
   };
 
   await db.ref().update(updates);
+
+  // Send idempotent RSVP confirmation email for 'dabei' guest RSVPs
+  if (isGuest && status === 'dabei' && guestEmail) {
+    const notifRef  = db.ref(`emailNotified/${eventId}/rsvp_confirmed/${rsvpKey}`);
+    const notifSnap = await notifRef.once('value');
+    if (!notifSnap.exists()) {
+      await notifRef.set(true);
+      const appOrigin   = (process.env.APP_ORIGIN || '').replace(/\/$/, '');
+      const tokenSnap   = await db.ref(`inviteTokens/${eventId}`).once('value');
+      const inviteToken = tokenSnap.val() || '';
+      const eventUrl    = inviteToken
+        ? `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=${encodeURIComponent(inviteToken)}`
+        : `${appOrigin}/`;
+      sendPollConfirmedEmail({
+        to:             guestEmail,
+        name,
+        eventTitle:     ev.title    || 'Event',
+        date:           ev.date     || null,
+        time:           ev.time     || null,
+        location:       ev.location || null,
+        eventUrl,
+        idempotencyKey: `${eventId}-${rsvpKey}-rsvpconfirmed`,
+      }).catch(e => console.error('[event-rsvp] email error:', e.message));
+    }
+  }
+
   return json(200, { ok: true, eventId, status });
 };

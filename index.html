@@ -143,7 +143,7 @@ const profile=()=>`<div class="content">${S.settings?`<button class="back" oncli
 // Create / edit custom personal events, multi-Space group plans, and undated ideas.
 function openCreate(type='personal',ideaId='',date=''){let idea=(S.ideas||[]).find(x=>String(x.id)===String(ideaId));D={id:null,kind:type,title:idea?.title||'',description:idea?.description||'',location:'',date:date||new Date().toISOString().slice(0,10),start:'18:00',end:'20:00',spaces:type==='group'?(_spaceFormTargets().length?[_spaceFormTargets()[0].name]:[]):[],method:'quick',options:[],step:'form',sourceIdea:ideaId||null};set({sheet:'create'},false)}function openEdit(id){let p=S.plans.find(p=>String(p.id)===String(id));if(!p)return;D={id:p.id,kind:p.space==='Personal'?'personal':'group',title:p.title,description:p.description||'',location:p.location||'',date:p.date,start:p.start||'18:00',end:p.end||'20:00',spaces:[...(p.spaces||[p.space])].filter(x=>x!=='Personal'),method:p.method||'quick',options:p.options||[],step:'form'};set({sheet:'create'},false)}function updateD(key,val){D[key]=val}function toggleDspace(t){D.spaces=D.spaces.includes(t)?D.spaces.filter(x=>x!==t):[...D.spaces,t];render()}function changeKind(k){D.kind=k;if(k==='group'&&!D.spaces.length)D.spaces=_spaceFormTargets().length?[_spaceFormTargets()[0].name]:[];render()}function saveCustom(){let title=($('d-title')?.value||D.title||'').trim();if(!title){alert('Please add a title.');return}D.title=title;D.description=$('d-desc')?.value||D.description;D.location=$('d-location')?.value||D.location;if(D.kind==='idea'){if(!D.spaces.length){alert('Choose at least one Space.');return}S.ideas=S.ideas||[];S.ideas.push({id:Date.now(),title:D.title,description:D.description,spaces:[...D.spaces]});set({sheet:false,tab:'Spaces',page:'space',space:D.spaces[0],spaceTab:'Ideas'});return}D.date=$('d-date')?.value||D.date;D.start=$('d-start')?.value||D.start;D.end=$('d-end')?.value||D.end;if(!D.date||!D.start||!D.end||D.end<=D.start){alert('Please choose a valid date and end time after the start.');return}if(D.kind==='group'&&!D.spaces.length){alert('Choose at least one Space.');return}if(D.kind==='group'&&D.method==='poll'&&!D.id&&D.step!=='poll'){D.step='poll';_pollOptions=[];render();setTimeout(renderPollOptions,0);return}commitCustom()}function commitCustom(){let p={id:D.id||Date.now(),title:D.title,description:D.description,location:D.location,date:D.date,start:D.start,end:D.end,space:D.kind==='personal'?'Personal':D.spaces[0],spaces:D.kind==='personal'?['Personal']:[...D.spaces],status:D.kind==='personal'?'Personal':D.method==='poll'?'Finding a time':'Proposed',rsvp:D.kind==='personal'?'Going':'Maybe',booked:false,custom:true,method:D.method,options:[...D.options]};let index=S.plans.findIndex(x=>String(x.id)===String(D.id));if(index>=0)S.plans[index]={...S.plans[index],...p};else S.plans.push(p);set({sheet:false,tab:D.kind==='personal'?'Calendar':'Spaces',page:D.kind==='personal'?'home':'space',space:D.kind==='personal'?S.space:D.spaces[0],spaceTab:'Plans'})}function addPollDate(){let d=$('poll-date')?.value;if(d&&!D.options.includes(d)){D.options.push(d);render()}}function removePollDate(d){D.options=D.options.filter(x=>x!==d);render()}
 function createSheet(){return `<div class="sheetbg" onclick="set({sheet:false},false)"><div class="sheet" onclick="event.stopPropagation()"><div class="between"><div class="eyebrow">${D.id?'EDIT EVENT':'CREATE SOMETHING ✳'}</div><button class="iconbtn" onclick="set({sheet:false},false)">×</button></div><h1 class="headline">${D.id?'Make a change.':D.step==='poll'?'Find a time together.':'Make it happen.'}</h1>${D.step==='poll'?`<p class="sub">Füge Terminoptionen hinzu. Die Gruppe kann abstimmen, du bestätigst den Termin.</p><div id="poll-options-list"></div>${button(_t('poll_add_option'),'addPollOption()','secondary full')}<div style="height:16px"></div>${button('Umfrage erstellen →','commitCustom()','full')}`:`<div class="switch" style="grid-template-columns:repeat(3,1fr)"><button class="${D.kind==='personal'?'on':''}" onclick="changeKind('personal')">Personal</button><button class="${D.kind==='group'?'on':''}" onclick="changeKind('group')">Group plan</button><button class="${D.kind==='idea'?'on':''}" onclick="changeKind('idea')">Idea</button></div><label class="formlabel">Title *</label><input class="field" id="d-title" placeholder="Dinner with friends, movie night…" value="${esc(D.title)}" oninput="updateD('title',this.value)"><label class="formlabel">Description (optional)</label><textarea class="field" id="d-desc" rows="2" placeholder="What's the plan?" oninput="updateD('description',this.value)">${esc(D.description)}</textarea>${D.kind!=='idea'?`<label class="formlabel">Location (optional)</label><input class="field" id="d-location" placeholder="Where?" value="${esc(D.location)}" oninput="updateD('location',this.value)"><label class="formlabel">Date</label><input class="field" id="d-date" type="date" value="${esc(D.date)}" onchange="updateD('date',this.value)"><div class="hrow"><div style="flex:1;min-width:0"><label class="formlabel">Start</label><input class="field" id="d-start" type="time" value="${esc(D.start)}" onchange="updateD('start',this.value)"></div><div style="flex:1;min-width:0"><label class="formlabel">End</label><input class="field" id="d-end" type="time" value="${esc(D.end)}" onchange="updateD('end',this.value)"></div></div>`:''}${D.kind!=='personal'?`<label class="formlabel">${D.kind==='idea'?'Save idea to Spaces':'Share with Spaces'}</label><div class="checks">${(_spaceFormTargets().length?_spaceFormTargets().map(({name:t})=>`<label class="checkrow"><input type="checkbox" ${D.spaces.includes(t)?'checked':''} onchange="toggleDspace('${t}')">${esc(t)}</label>`).join(''):'<p class="sub" style="color:#c0392b">No groups yet. <button onclick="nav(\'Spaces\')" style="border:0;background:none;color:#277c42;font-weight:700;cursor:pointer">Create one →</button></p>')}</div>`:''}${D.kind==='group'&&!D.id?`<label class="formlabel">How should we plan?</label><div class="stack"><label class="checkrow"><input type="radio" name="method" ${D.method==='quick'?'checked':''} onchange="D.method='quick'">Suggest this date · friends RSVP</label><label class="checkrow"><input type="radio" name="method" ${D.method==='poll'?'checked':''} onchange="D.method='poll'">Find a time together · date poll</label></div>`:''}<div style="height:16px"></div>${button(D.kind==='idea'?'Save idea →':D.kind==='personal'?'Save to my calendar →':D.method==='poll'&&!D.id?'Continue to date options →':'Create group plan →','saveCustom()','full')}<p class="footnote">Events and ideas are stored on this device only. Sharing a plan with Spaces does not send real invitations yet.</p>`}</div></div>`}
-function render(){if(mapInstance){mapInstance.remove();mapInstance=null;mapMarkers=[]}let p=S.page==='home'?({Discover:discovery,Calendar:calendar,Spaces:spaces,Profile:profile}[S.tab]||discovery)():({activity:detail,provider,session,space,planning,event:eventPage,booking:()=>`<div class="content"><button class="back" onclick="goBack()">← Back</button><h1 class="headline">Ready to book?</h1><p class="sub">Booking is a simulated handoff. No availability, payment or reservation has been made.</p>${button('Back to session',"set({page:'session'})")}</div>`}[S.page]||discovery)();$('app').innerHTML=header()+p+bottom()+(S.page==='home'&&(S.tab==='Calendar'||S.tab==='Spaces')?'<button class="createfloat" aria-label="Create event" onclick="openCreate(S.tab===\'Calendar\'?\'personal\':\'group\')">+</button>':'')+(S.sheet?(S.sheet==='save'?saveSheet():createSheet()):'') +_planModalHtml();if(S.map&&S.tab==='Discover'&&S.page==='home')setTimeout(initMap,0)}
+function render(){if(mapInstance){mapInstance.remove();mapInstance=null;mapMarkers=[]}let p=S.page==='home'?({Discover:discovery,Calendar:calendar,Spaces:spaces,Profile:profile}[S.tab]||discovery)():({activity:detail,provider,session,space,planning,event:eventPage,booking:()=>`<div class="content"><button class="back" onclick="goBack()">← Back</button><h1 class="headline">Ready to book?</h1><p class="sub">Booking is a simulated handoff. No availability, payment or reservation has been made.</p>${button('Back to session',"set({page:'session'})")}</div>`}[S.page]||discovery)();$('app').innerHTML=header()+p+bottom()+(S.page==='home'&&(S.tab==='Calendar'||S.tab==='Spaces')?'<button class="createfloat" aria-label="Create event" onclick="openCreate(S.tab===\'Calendar\'?\'personal\':\'group\')">+</button>':'')+(S.sheet?(S.sheet==='save'?saveSheet():createSheet()):'') +_planModalHtml()+_guestProfileModalHtml();if(S.map&&S.tab==='Discover'&&S.page==='home')setTimeout(initMap,0)}
 // ── Firebase activity integration ─────────────────────────────────────────
 // Activities are loaded via the /.netlify/functions/activities endpoint.
 // This works in all environments (local emulator, Codespaces, production)
@@ -259,6 +259,7 @@ let _db     = null; // Firebase RTDB instance (for real-time listeners)
 let _currentUser   = null; // Firebase User or null
 let _isGuestSession = false; // true when signed in via invite-link custom token
 let _guestConversionState = null; // null | 'prompt' | 'signup' | 'verify-email' | 'done'
+let _gpm = null; // null | {eventId, pendingStatus, name, email, err, submitting}
 let _conversionEventId    = null; // eventId being converted
 let _userData      = null; // { uid, profile, userEvents, userSpaces } or null
 let _guestEventData = null; // event data for guests arriving via invite link
@@ -1444,9 +1445,11 @@ function buildPollSection(ev) {
         <div class="toggle">
           ${['dabei', 'vielleicht', 'nein'].map(s => {
             const isGuest = !_currentUser || _currentUser.isAnonymous;
-            const guestArg = isGuest ? `,localStorage.getItem('vivo_poll_anon_name')||'Gast'` : '';
+            const clickFn = isGuest
+              ? `_triggerGuestRsvp('${esc(ev.id)}','${s}')`
+              : `_rsvpGuest('${esc(ev.id)}','${s}')`;
             return `<button class="${myRsvpStatus === s ? 'on' : ''}"
-              onclick="_rsvpGuest('${esc(ev.id)}','${s}'${guestArg})">${
+              onclick="${clickFn}">${
               { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' }[s]
             }</button>`;
           }).join('')}
@@ -1681,6 +1684,7 @@ window.render = function render() {
     + (_pendingAddUid ? _addFriendSheet() : '')
     + (_pendingConnectToken ? _connectSheet() : '')
     + _planModalHtml()
+    + _guestProfileModalHtml()
     + _shareChatModalHtml()
     + _notifSheet();
   if (S.map && S.tab === 'Discover' && S.page === 'home') setTimeout(initMap, 0);
@@ -2756,13 +2760,12 @@ function _authEventPage() {
     : '';
   const rsvpSection = ev.cancelled ? '' : (hasPoll ? buildPollSection(evWithId) : `
     <h2 class="section">RSVP</h2>
-    ${isGuest ? `<p class="small" style="margin:0 0 8px;color:var(--muted)">Du nimmst als Gast teil. Dein Name aus der Abstimmung wird verwendet.</p>` : ''}
     <div class="toggle">
       ${['dabei', 'vielleicht', 'nein'].map(s => {
-        const guestArg = isGuest
-          ? `,localStorage.getItem('vivo_poll_anon_name')||'Gast'`
-          : '';
-        return `<button class="${myStatus === s ? 'on' : ''}" onclick="_rsvp('${id}','${s}'${guestArg})">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
+        const clickFn = isGuest
+          ? `_triggerGuestRsvp('${id}','${s}')`
+          : `_rsvp('${id}','${s}')`;
+        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
       }).join('')}
     </div>`);
   return `<div class="content">
@@ -2859,6 +2862,95 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       });
     } catch (e) { console.warn('[someday] guest RSVP error:', e.message); }
   }
+}
+
+// ── Guest profile modal ───────────────────────────────────────────────────
+
+function _triggerGuestRsvp(eventId, fbStatus) {
+  const name  = localStorage.getItem('vivo_poll_anon_name') || '';
+  const email = localStorage.getItem('vivo_guest_email')    || '';
+  const saved = !!localStorage.getItem('vivo_gp_saved_' + eventId);
+  if (name && email && saved) { _executeGuestRsvp(eventId, fbStatus); return; }
+  _gpm = { eventId, pendingStatus: fbStatus, name, email, err: '', submitting: false };
+  render();
+}
+
+async function _submitGpm() {
+  if (!_gpm || _gpm.submitting) return;
+  const nameEl  = document.getElementById('gpm-name');
+  const emailEl = document.getElementById('gpm-email');
+  const name    = (nameEl  ? nameEl.value.trim()  : _gpm.name);
+  const email   = (emailEl ? emailEl.value.trim() : _gpm.email);
+  if (!name) { _gpm.err = 'Bitte gib deinen Namen ein.'; render(); return; }
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    _gpm.err = 'Bitte gib eine gültige E-Mail-Adresse ein.'; render(); return;
+  }
+  _gpm.submitting = true; _gpm.err = ''; render();
+  const eventId     = _gpm.eventId;
+  const fbStatus    = _gpm.pendingStatus;
+  const guestId     = getGuestId(eventId);
+  const guestSecret = getGuestSecret(eventId);
+  try {
+    const idToken = _currentUser ? await _currentUser.getIdToken() : null;
+    if (!idToken) throw new Error('Not authenticated');
+    const r = await fetch('/.netlify/functions/guest-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+      body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
+    });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      _gpm.submitting = false;
+      _gpm.err = d.error || 'Fehler beim Speichern. Bitte erneut versuchen.';
+      render(); return;
+    }
+    localStorage.setItem('vivo_poll_anon_name', name);
+    localStorage.setItem('vivo_guest_email', email);
+    localStorage.setItem('vivo_gp_saved_' + eventId, '1');
+    _gpm = null;
+    render();
+    _executeGuestRsvp(eventId, fbStatus);
+  } catch (e) {
+    _gpm.submitting = false;
+    _gpm.err = 'Verbindungsfehler. Bitte erneut versuchen.';
+    render();
+  }
+}
+
+async function _executeGuestRsvp(eventId, fbStatus) {
+  try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
+  if (_guestEventData && _guestEventData.id === eventId) {
+    if (!_guestEventData._guestRsvp) _guestEventData._guestRsvp = {};
+    _guestEventData._guestRsvp[eventId] = fbStatus;
+  }
+  render();
+  if (_currentUser) {
+    try {
+      const token = await _currentUser.getIdToken();
+      await fetch('/.netlify/functions/event-rsvp', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId, status: fbStatus }),
+      });
+    } catch (e) { console.warn('[someday] guest RSVP error:', e.message); }
+  }
+}
+
+function _guestProfileModalHtml() {
+  if (!_gpm) return '';
+  const m = _gpm;
+  const creatorName = (_guestEventData && _guestEventData.creatorName) ? _guestEventData.creatorName : 'der Veranstalter';
+  return `<div style="position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;z-index:999" onclick="_gpm=null;render()">
+    <div style="background:#fff;border-radius:20px 20px 0 0;width:100%;max-width:480px;padding:24px 24px max(24px,env(safe-area-inset-bottom));box-sizing:border-box" onclick="event.stopPropagation()">
+      <div style="font-weight:800;font-size:17px;margin-bottom:4px">Kurz vorstellen 👋</div>
+      <p class="small" style="margin:0 0 16px;color:var(--muted)">Damit ${esc(creatorName)} weiß, wer zusagt.</p>
+      ${m.err ? `<div style="background:#fde8e8;color:#c0392b;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:14px">${esc(m.err)}</div>` : ''}
+      <input id="gpm-name" class="field" type="text" placeholder="Dein Name *" value="${esc(m.name)}" autocomplete="name" style="margin-bottom:10px">
+      <input id="gpm-email" class="field" type="email" placeholder="E-Mail-Adresse *" value="${esc(m.email)}" autocomplete="email" style="margin-bottom:8px">
+      <p class="footnote" style="margin:0 0 14px">Deine E-Mail wird ausschließlich für Updates zu diesem Event verwendet – kein Newsletter, keine Werbung.</p>
+      <button class="btn primary full" ${m.submitting ? 'disabled' : ''} onclick="_submitGpm()">${m.submitting ? 'Speichern …' : 'Bestätigen →'}</button>
+    </div>
+  </div>`;
 }
 
 // Realtime updates for guests: poll every 30 s while guest event view is open.
