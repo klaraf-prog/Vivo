@@ -62,14 +62,14 @@ exports.handler = async (event) => {
   if (isGuest) {
     const uidMapSnap = await db.ref(`guestProfiles/${eventId}/_uid_map/${uid}`).once('value');
     guestId = uidMapSnap.val();
-    if (guestId) {
-      const gpSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
-      const gp     = gpSnap.val();
-      name       = (gp && gp.name)  || 'Gast';
-      guestEmail = (gp && gp.email) || null;
-    } else {
-      name = 'Gast';
+    if (!guestId) return json(400, { error: 'Guest profile required: submit name and email first' });
+    const gpSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
+    const gp     = gpSnap.val();
+    if (!gp || !gp.name || !gp.email) {
+      return json(400, { error: 'Guest profile incomplete: name and email required' });
     }
+    name       = gp.name;
+    guestEmail = gp.email;
   } else {
     const profile = (await db.ref(`users/${uid}`).once('value')).val() || {};
     name = profile.displayName || decoded.email || 'Gast';
@@ -93,23 +93,29 @@ exports.handler = async (event) => {
     const notifRef  = db.ref(`emailNotified/${eventId}/rsvp_confirmed/${rsvpKey}`);
     const notifSnap = await notifRef.once('value');
     if (!notifSnap.exists()) {
-      await notifRef.set(true);
       const appOrigin   = (process.env.APP_ORIGIN || '').replace(/\/$/, '');
       const tokenSnap   = await db.ref(`inviteTokens/${eventId}`).once('value');
       const inviteToken = tokenSnap.val() || '';
       const eventUrl    = inviteToken
         ? `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=${encodeURIComponent(inviteToken)}`
         : `${appOrigin}/`;
-      sendPollConfirmedEmail({
-        to:             guestEmail,
-        name,
-        eventTitle:     ev.title    || 'Event',
-        date:           ev.date     || null,
-        time:           ev.time     || null,
-        location:       ev.location || null,
-        eventUrl,
-        idempotencyKey: `${eventId}-${rsvpKey}-rsvpconfirmed`,
-      }).catch(e => console.error('[event-rsvp] email error:', e.message));
+      try {
+        const result = await sendPollConfirmedEmail({
+          to:             guestEmail,
+          name,
+          eventTitle:     ev.title    || 'Event',
+          date:           ev.date     || null,
+          time:           ev.time     || null,
+          location:       ev.location || null,
+          eventUrl,
+          idempotencyKey: `${eventId}-${rsvpKey}-rsvpconfirmed`,
+        });
+        if (result && result.ok) {
+          await notifRef.set(true);
+        }
+      } catch (e) {
+        console.error('[event-rsvp] email error:', e.message);
+      }
     }
   }
 

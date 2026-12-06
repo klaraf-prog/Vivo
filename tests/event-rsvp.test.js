@@ -3,8 +3,8 @@
 // ER0: module loads, ER1: method guard, ER2: auth guard, ER3: validation,
 // ER4: creator can RSVP, ER5: invited user can RSVP, ER6: space-member can RSVP,
 // ER7: stranger is denied, ER8: writes correct RTDB paths,
-// ER9: guest name from validated profile, ER10: guest fallback to Gast,
-// ER11: dabei + guest email → emailNotified written
+// ER9: guest name from validated profile, ER10: no profile → 400,
+// ER11: dabei + guest email → emailNotified written, ER12: incomplete profile → 400
 
 jest.mock('../netlify/functions/_email', () => ({
   sendPollConfirmedEmail: jest.fn().mockResolvedValue({ ok: true }),
@@ -210,20 +210,31 @@ test('ER9 guest with _uid_map uses profile name in RSVP', async () => {
   expect(rsvpEntry.name).toBe('Hans Mueller');
 });
 
-// ── ER10: guest without profile falls back to 'Gast' ──────────────────────
+// ── ER10: guest without profile → 400 (server-side enforcement) ───────────
 
-test('ER10 guest without _uid_map falls back to Gast', async () => {
+test('ER10 guest without _uid_map → 400 profile required', async () => {
   mockVerifyIdToken.mockResolvedValue({ uid: 'guest_abc', grantedEvent: 'ev1' });
   mockOnceMap['events/ev1']                           = { val: () => ({ createdBy: 'creator1', title: 'Test' }), exists: () => true };
   mockOnceMap['guestProfiles/ev1/_uid_map/guest_abc'] = { val: () => null, exists: () => false };
-  mockOnceMap['events/ev1/rsvps']                     = { val: () => null, exists: () => false };
 
   const { handler } = load();
   const r = await handler(makeEvent({ eventId: 'ev1', status: 'nein' }));
-  expect(r.statusCode).toBe(200);
-  const arg = mockRootUpdate.mock.calls[0][0];
-  const rsvpEntry = Object.values(arg).find(v => v && v.userId === 'guest_abc');
-  expect(rsvpEntry.name).toBe('Gast');
+  expect(r.statusCode).toBe(400);
+  expect(JSON.parse(r.body).error).toMatch(/profile required/i);
+});
+
+// ── ER12: guest with incomplete profile → 400 ─────────────────────────────
+
+test('ER12 guest with profile missing email → 400 profile incomplete', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_abc', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1']                           = { val: () => ({ createdBy: 'creator1', title: 'Test' }), exists: () => true };
+  mockOnceMap['guestProfiles/ev1/_uid_map/guest_abc'] = { val: () => 'gid1', exists: () => true };
+  mockOnceMap['guestProfiles/ev1/gid1']               = { val: () => ({ name: 'Hans', email: '' }), exists: () => true };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'dabei' }));
+  expect(r.statusCode).toBe(400);
+  expect(JSON.parse(r.body).error).toMatch(/incomplete/i);
 });
 
 // ── ER11: dabei + guest email → emailNotified path written ────────────────
