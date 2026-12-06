@@ -1,6 +1,7 @@
 {
   "projects": {
     "default": "someday-3edba",
+    "staging":  "someday-testumgebung",
     "emulator": "demo-vivo-test"
   }
 }
