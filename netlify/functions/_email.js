@@ -425,4 +425,92 @@ async function sendDateChangedEmail({ to, name, eventTitle, oldDate, oldTime, ne
   }
 }
 
-module.exports = { sendPollConfirmedEmail, sendEventCancelledEmail, sendDateChangedEmail };
+// ── Poll vote confirmation email ───────────────────────────────────────────
+
+function _buildPollVoteConfirmedHtml({ name, eventTitle, eventUrl }) {
+  const safeTitle = _esc(eventTitle);
+  const safeName  = _esc(name || 'Gast');
+  return `<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${safeTitle}</title>
+<style>
+  body{margin:0;padding:0;background:#f4f7f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+  a{color:#287e43}
+  @media(max-width:600px){.wrapper{padding:16px!important}}
+</style>
+</head>
+<body>
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7f4">
+<tr><td class="wrapper" style="padding:40px 16px">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.07)">
+  <tr><td style="background:#183b28;padding:28px 32px;text-align:center">
+    <span style="font-size:28px;font-weight:800;color:#fff;letter-spacing:-0.5px">someday</span>
+  </td></tr>
+  <tr><td style="padding:32px">
+    <p style="margin:0 0 8px;font-size:13px;color:#68786d;text-transform:uppercase;letter-spacing:.5px;font-weight:600">Abstimmung gespeichert</p>
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:800;color:#183b28;line-height:1.2">${safeTitle}</h1>
+    <p style="margin:0 0 20px;font-size:16px;color:#183b28">Hallo ${safeName},</p>
+    <p style="margin:0 0 24px;font-size:15px;color:#3a4a3f;line-height:1.5">
+      Deine Abstimmung wurde gespeichert. Die Terminfindung läuft noch — du wirst benachrichtigt, sobald der finale Termin feststeht.
+    </p>
+    <table cellpadding="0" cellspacing="0" style="margin-bottom:28px">
+    <tr><td style="border-radius:10px;background:#65db70">
+      <a href="${_esc(eventUrl)}" target="_blank"
+         style="display:inline-block;padding:14px 28px;font-size:15px;font-weight:700;color:#183b28;text-decoration:none;letter-spacing:-.1px">
+        Abstimmung ansehen →
+      </a>
+    </td></tr>
+    </table>
+    <p style="margin:0;font-size:13px;color:#98a89f;line-height:1.5">
+      Falls der Button nicht funktioniert, kopiere diesen Link in deinen Browser:<br>
+      <a href="${_esc(eventUrl)}" style="word-break:break-all">${_esc(eventUrl)}</a>
+    </p>
+  </td></tr>
+  <tr><td style="background:#f4f7f4;padding:20px 32px;text-align:center;border-top:1px solid #e6eae3">
+    <p style="margin:0;font-size:12px;color:#98a89f;line-height:1.6">
+      Diese E-Mail wurde von Someday gesendet.<br>
+      Du erhältst sie, weil du an einer Terminabstimmung teilgenommen hast.<br>
+      Diese E-Mail enthält keine Werbung.
+    </p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+}
+
+async function sendPollVoteConfirmedEmail({ to, name, eventTitle, eventUrl, idempotencyKey }) {
+  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
+  if (allowlist !== undefined) {
+    const permitted = allowlist === 'BLOCK_ALL'
+      ? []
+      : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    if (!permitted.includes(to.toLowerCase())) {
+      console.warn(`[email] STAGING: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
+      return { skipped: true, stagingBlocked: true };
+    }
+    console.log(`[email] STAGING: send to <${to}> permitted by allowlist`);
+  }
+
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) {
+    console.warn('[email] BREVO_API_KEY not set — skipping email');
+    return { skipped: true };
+  }
+
+  try {
+    const html     = _buildPollVoteConfirmedHtml({ name, eventTitle, eventUrl });
+    const subject  = `Deine Abstimmung wurde gespeichert – ${eventTitle}`;
+    const fromAddr = process.env.EMAIL_FROM || 'Someday <noreply@someday.app>';
+    return await _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyKey });
+  } catch (e) {
+    console.error('[email] unexpected error:', e.message);
+    return { error: e.message };
+  }
+}
+
+module.exports = { sendPollConfirmedEmail, sendEventCancelledEmail, sendDateChangedEmail, sendPollVoteConfirmedEmail };

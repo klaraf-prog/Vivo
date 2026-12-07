@@ -1608,7 +1608,7 @@ async function _executePollVoteAsGuest(eventId, optionId, guestName) {
     const res = await fetch('/.netlify/functions/poll-vote', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ eventId, optionId, inviteToken, guestId, guestName }),
+      body:    JSON.stringify({ eventId, optionId, inviteToken, guestId, guestName, guestEmail: localStorage.getItem('vivo_guest_email') || '' }),
     });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
@@ -1840,6 +1840,37 @@ function _homeTab() {
     if (attentionHtml) attentionSection = attentionHtml;
   }
 
+  // Section B.5: Open date polls (Offene Terminabstimmungen)
+  let openPollsSection = '';
+  if (isAuth && _userData && _userData.events) {
+    const openPolls = Object.entries(_userData.events)
+      .filter(([id, ev]) => {
+        if (!ev || ev.cancelled || !ev.poll || !ev.poll.active) return false;
+        const userStatus = _userData.userEvents && _userData.userEvents[id];
+        return ev.createdBy === _currentUser.uid || !!userStatus;
+      })
+      .sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0));
+    if (openPolls.length) {
+      const pollCards = openPolls.map(([id, ev]) => {
+        const optCount = ev.poll.options ? Object.keys(ev.poll.options).length : 0;
+        const participantCount = new Set(
+          ev.poll.options
+            ? Object.values(ev.poll.options).flatMap(o => o.votes ? Object.keys(o.votes) : [])
+            : []
+        ).size;
+        const isCreator = ev.createdBy === _currentUser.uid;
+        return `<button class="home-upcoming" onclick="openEvent('${esc(id)}')">
+          <div class="between">
+            <strong style="font-size:14px">${esc((ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Terminabstimmung'))}</strong>
+            ${isCreator ? '<span class="pill" style="font-size:10px">Erstellt</span>' : ''}
+          </div>
+          <div class="small" style="margin-top:4px">${optCount} Option${optCount !== 1 ? 'en' : ''} · ${participantCount} Teilnehmer</div>
+        </button>`;
+      }).join('');
+      openPollsSection = `<div class="home-section">Offene Terminabstimmungen 📅</div>${pollCards}`;
+    }
+  }
+
   // Section C: Coming up (future Firebase events, sorted, excluding nein RSVP)
   let comingSection = '';
   if (isAuth) {
@@ -1880,7 +1911,7 @@ function _homeTab() {
       </button>
     </div>`;
 
-  return `<div class="content">${greeting}${attentionSection}${comingSection}${quickActions}</div>`;
+  return `<div class="content">${greeting}${attentionSection}${openPollsSection}${comingSection}${quickActions}</div>`;
 }
 
 function _cal3ScrollToNow() {
@@ -2793,7 +2824,7 @@ function _authEventPage() {
       ${ev.time ? `<p>${esc(ev.time)}</p>` : ''}
       ${ev.location ? `<p>⌖ ${esc(ev.location)}</p>` : ''}
       ${ev.details ? `<p>${esc(ev.details)}</p>` : ''}
-      <div class="small">${hasPoll && ev.poll && ev.poll.active ? `Abstimmung offen · ${pollVoterCount} Stimme${pollVoterCount !== 1 ? 'n' : ''}` : `${goingCount} going · Your RSVP: ${esc(label)}`}</div>
+      <div class="small">${hasPoll && ev.poll && ev.poll.active ? `Abstimmung offen · ${pollVoterCount} Teilnehmer` : `${goingCount} going · Your RSVP: ${esc(label)}`}</div>
     </div>
     ${shareSection}
     ${rsvpSection}

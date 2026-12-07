@@ -91,6 +91,34 @@ exports.handler = async (event) => {
     return json(200, { ok: true, voted: false, voterKey });
   } else {
     await voteRef.set(voteValue);
+
+    // Send one-time vote confirmation email to guests (non-blocking, idempotent per voterKey)
+    const isGuestPath = !(/^Bearer\s+\S/i.test(event.headers['authorization'] || ''));
+    if (isGuestPath) {
+      const guestEmail = typeof body.guestEmail === 'string' ? body.guestEmail.trim() : '';
+      if (guestEmail) {
+        const notifiedRef = db.ref(`emailNotified/${eventId}/poll_vote_confirmed/${voterKey}`);
+        const notifiedSnap = await notifiedRef.once('value');
+        if (!notifiedSnap.exists()) {
+          await notifiedRef.set(now);
+          const baseUrl  = process.env.APP_BASE_URL || 'https://somedayy.netlify.app';
+          const eventUrl = `${baseUrl}/?e=${eventId}&t=${inviteToken}`;
+          try {
+            const { sendPollVoteConfirmedEmail } = require('./_email');
+            sendPollVoteConfirmedEmail({
+              to:             guestEmail,
+              name:           String(guestName).trim(),
+              eventTitle:     ev.title || 'Event',
+              eventUrl,
+              idempotencyKey: `poll_vote_${eventId}_${voterKey}`,
+            }).catch(err => console.error('[poll-vote] email error:', err.message));
+          } catch (e) {
+            console.error('[poll-vote] email module error:', e.message);
+          }
+        }
+      }
+    }
+
     return json(200, { ok: true, voted: true, voterKey });
   }
 };
