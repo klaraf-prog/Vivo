@@ -92,7 +92,8 @@ exports.handler = async (event) => {
   } else {
     await voteRef.set(voteValue);
 
-    // Send one-time vote confirmation email to guests (non-blocking, idempotent per voterKey)
+    // Send one-time vote confirmation email to guests (idempotent per voterKey).
+    // Flag is set only after a successful send to avoid permanently blocking retries.
     const isGuestPath = !(/^Bearer\s+\S/i.test(event.headers['authorization'] || ''));
     if (isGuestPath) {
       const guestEmail = typeof body.guestEmail === 'string' ? body.guestEmail.trim() : '';
@@ -100,18 +101,20 @@ exports.handler = async (event) => {
         const notifiedRef = db.ref(`emailNotified/${eventId}/poll_vote_confirmed/${voterKey}`);
         const notifiedSnap = await notifiedRef.once('value');
         if (!notifiedSnap.exists()) {
-          await notifiedRef.set(now);
           const appOrigin = process.env.APP_ORIGIN || 'https://someday.app';
           const eventUrl  = `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=${encodeURIComponent(inviteToken)}`;
           try {
             const { sendPollVoteConfirmedEmail } = require('./_email');
-            sendPollVoteConfirmedEmail({
+            const emailResult = await sendPollVoteConfirmedEmail({
               to:             guestEmail,
               name:           String(guestName).trim(),
               eventTitle:     ev.title || 'Event',
               eventUrl,
               idempotencyKey: `poll_vote_${eventId}_${voterKey}`,
-            }).catch(err => console.error('[poll-vote] email error:', err.message));
+            });
+            if (emailResult && emailResult.ok) {
+              await notifiedRef.set(now);
+            }
           } catch (e) {
             console.error('[poll-vote] email module error:', e.message);
           }

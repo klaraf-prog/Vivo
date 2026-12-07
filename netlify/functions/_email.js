@@ -182,6 +182,37 @@ async function _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyK
   }
 }
 
+// ── Staging guard ─────────────────────────────────────────────────────────────
+// Fail-closed outside production: in any non-production Netlify deploy context,
+// emails are blocked unless the recipient is explicitly listed in EMAIL_STAGING_ALLOWLIST.
+// Set EMAIL_STAGING_ALLOWLIST to 'BLOCK_ALL' to suppress all sends, or to a
+// comma-separated list of permitted addresses.
+// CONTEXT is a Netlify-injected env var: 'production' | 'deploy-preview' |
+// 'branch-deploy' | 'dev' | undefined (local dev has no Netlify CONTEXT).
+function _isStagingGuardActive() {
+  return process.env.CONTEXT !== 'production';
+}
+
+function _checkStagingGuard(to) {
+  if (!_isStagingGuardActive()) return null; // production: no guard
+  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
+  if (!allowlist) {
+    console.warn(`[email] non-production: send to <${to}> blocked — EMAIL_STAGING_ALLOWLIST not set (fail-closed)`);
+    return { skipped: true, stagingBlocked: true };
+  }
+  if (allowlist === 'BLOCK_ALL') {
+    console.warn(`[email] non-production: send to <${to}> blocked — BLOCK_ALL`);
+    return { skipped: true, stagingBlocked: true };
+  }
+  const permitted = allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (!permitted.includes(to.toLowerCase())) {
+    console.warn(`[email] non-production: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
+    return { skipped: true, stagingBlocked: true };
+  }
+  console.log(`[email] non-production: send to <${to}> permitted by allowlist`);
+  return null;
+}
+
 /**
  * Sends a poll-confirmed notification email via Brevo.
  * Returns { ok, id } on success, { skipped: true } if no API key, or { error } on failure.
@@ -192,20 +223,8 @@ async function _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyK
  */
 async function sendPollConfirmedEmail({ to, name, eventTitle, date, time, location, eventUrl,
                                         idempotencyKey, googleCalUrl, icsUrl }) {
-  // Staging email isolation: if EMAIL_STAGING_ALLOWLIST is set, only send to
-  // explicitly listed addresses. Set to 'BLOCK_ALL' to suppress all sends.
-  // This env var must NEVER be set in the Production deploy context.
-  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist) {
-    const permitted = allowlist === 'BLOCK_ALL'
-      ? []
-      : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-    if (!permitted.includes(to.toLowerCase())) {
-      console.warn(`[email] STAGING: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
-      return { skipped: true, stagingBlocked: true };
-    }
-    console.log(`[email] STAGING: send to <${to}> permitted by allowlist`);
-  }
+  const guardResult = _checkStagingGuard(to);
+  if (guardResult) return guardResult;
 
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {
@@ -279,17 +298,8 @@ function _buildEventCancelledHtml({ name, eventTitle, dateLabel }) {
 }
 
 async function sendEventCancelledEmail({ to, name, eventTitle, date, time, idempotencyKey }) {
-  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist) {
-    const permitted = allowlist === 'BLOCK_ALL'
-      ? []
-      : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-    if (!permitted.includes(to.toLowerCase())) {
-      console.warn(`[email] STAGING: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
-      return { skipped: true, stagingBlocked: true };
-    }
-    console.log(`[email] STAGING: send to <${to}> permitted by allowlist`);
-  }
+  const guardResult = _checkStagingGuard(to);
+  if (guardResult) return guardResult;
 
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {
@@ -393,17 +403,8 @@ function _buildDateChangedHtml({ name, eventTitle, oldDateLabel, newDateLabel, l
 
 async function sendDateChangedEmail({ to, name, eventTitle, oldDate, oldTime, newDate, newTime,
                                       location, eventUrl, idempotencyKey }) {
-  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist) {
-    const permitted = allowlist === 'BLOCK_ALL'
-      ? []
-      : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-    if (!permitted.includes(to.toLowerCase())) {
-      console.warn(`[email] STAGING: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
-      return { skipped: true, stagingBlocked: true };
-    }
-    console.log(`[email] STAGING: send to <${to}> permitted by allowlist`);
-  }
+  const guardResult = _checkStagingGuard(to);
+  if (guardResult) return guardResult;
 
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {
@@ -484,17 +485,8 @@ function _buildPollVoteConfirmedHtml({ name, eventTitle, eventUrl }) {
 }
 
 async function sendPollVoteConfirmedEmail({ to, name, eventTitle, eventUrl, idempotencyKey }) {
-  const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist) {
-    const permitted = allowlist === 'BLOCK_ALL'
-      ? []
-      : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-    if (!permitted.includes(to.toLowerCase())) {
-      console.warn(`[email] STAGING: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
-      return { skipped: true, stagingBlocked: true };
-    }
-    console.log(`[email] STAGING: send to <${to}> permitted by allowlist`);
-  }
+  const guardResult = _checkStagingGuard(to);
+  if (guardResult) return guardResult;
 
   const apiKey = process.env.BREVO_API_KEY;
   if (!apiKey) {

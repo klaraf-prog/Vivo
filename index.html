@@ -2845,6 +2845,34 @@ function _authEventPage() {
         return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
       }).join('')}
     </div>`);
+  // Creator-only participant overview (no emails exposed)
+  const participantSection = (() => {
+    if (!isCreator) return '';
+    // During active poll: voter names already shown per option card → no extra section needed
+    if (hasPoll && ev.poll && ev.poll.active) return '';
+    if (rsvpList.length === 0) return '';
+    const dabei     = rsvpList.filter(r => r.status === 'dabei');
+    const vielleicht = rsvpList.filter(r => r.status === 'vielleicht');
+    const nein      = rsvpList.filter(r => r.status === 'nein');
+    const renderGroup = (label, color, items) => {
+      if (!items.length) return '';
+      return `<div style="margin-bottom:14px">
+        <p class="small" style="margin:0 0 6px;font-weight:700;color:${color}">${esc(label)} (${items.length})</p>
+        ${items.map(r => {
+          const tag = r.userId === ev.createdBy ? ' <span style="color:var(--muted);font-size:11px">(Host)</span>' : '';
+          return `<div class="small" style="padding:3px 0;color:var(--fg)">${esc(r.name)}${tag}</div>`;
+        }).join('')}
+      </div>`;
+    };
+    const body = renderGroup('Dabei', '#287e43', dabei)
+               + renderGroup('Ausstehend', '#b08000', vielleicht)
+               + renderGroup('Abgesagt', '#c0392b', nein);
+    if (!body.trim()) return '';
+    return `<h2 class="section">Teilnehmer</h2>
+      <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
+        ${body}
+      </div>`;
+  })();
   return `<div class="content">
     <button class="back" onclick="nav('Calendar')">← Calendar</button>
     <div class="eyebrow">${esc(spaceName)}</div>
@@ -2859,6 +2887,7 @@ function _authEventPage() {
     </div>
     ${shareSection}
     ${rsvpSection}
+    ${participantSection}
     <p class="footnote">Created by ${esc(ev.creatorName || '')}</p>
     ${changeDateBtn}${cancelBtn}
   </div>`;

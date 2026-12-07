@@ -1,11 +1,17 @@
 'use strict';
-// Regression tests for EMAIL_STAGING_ALLOWLIST guard in _email.js.
-// EG0: guard inactive when env var is unset (production)
-// EG1: guard inactive when env var is empty string (production — Netlify stores unset as "")
-// EG2: guard blocks all when set to BLOCK_ALL
-// EG3: guard permits listed address
-// EG4: guard blocks unlisted address
-// EG5: guard is case-insensitive
+// Regression tests for the staging email guard in _email.js.
+// Guard logic: fail-closed outside production (CONTEXT !== 'production').
+// EG0: production context → guard off → email sent even without allowlist
+// EG1: production context → guard off → email sent even with empty allowlist
+// EG2: non-production + BLOCK_ALL → all sends blocked
+// EG3: non-production + address in allowlist → allowed
+// EG4: non-production + address NOT in allowlist → blocked
+// EG5: allowlist match is case-insensitive
+// EG6: non-production + no CONTEXT + no allowlist → fail-closed (blocked)
+// EG7: non-production + no CONTEXT + empty allowlist → fail-closed (blocked)
+// EG8: production context → sendEventCancelledEmail allowed without allowlist
+// EG9: non-production + allowlist has address → sendEventCancelledEmail allowed
+// EG10: non-production + no allowlist → sendPollVoteConfirmedEmail blocked (fail-closed)
 
 // _email.js calls the Brevo API directly; mock the internal REST call so no
 // real network is needed, and also mock _calendar to avoid its optional deps.
@@ -40,16 +46,19 @@ beforeEach(() => {
     text: async () => JSON.stringify({ messageId: 'msg_123' }),
   });
   delete process.env.EMAIL_STAGING_ALLOWLIST;
+  delete process.env.CONTEXT;
   process.env.BREVO_API_KEY = 'test-brevo-key';
 });
 
 afterEach(() => {
   delete process.env.EMAIL_STAGING_ALLOWLIST;
+  delete process.env.CONTEXT;
   delete process.env.BREVO_API_KEY;
 });
 
-// EG0: guard inactive when env var is unset (production)
-test('EG0 unset EMAIL_STAGING_ALLOWLIST → email sent (production behaviour)', async () => {
+// EG0: production context → guard off → email sent even without allowlist
+test('EG0 CONTEXT=production, no allowlist → email sent', async () => {
+  process.env.CONTEXT = 'production';
   const { sendPollConfirmedEmail } = loadEmail();
   const result = await sendPollConfirmedEmail(SEND_OPTS);
   expect(result.stagingBlocked).toBeUndefined();
@@ -57,10 +66,11 @@ test('EG0 unset EMAIL_STAGING_ALLOWLIST → email sent (production behaviour)', 
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
-// EG1: guard inactive when env var is empty string
-// This is the regression case: Netlify stores an unset var as "" in some contexts,
-// and the previous `!== undefined` check incorrectly activated the guard.
-test('EG1 empty string EMAIL_STAGING_ALLOWLIST → email sent (not blocked)', async () => {
+// EG1: production context → guard off → email sent even with empty allowlist
+// Regression: Netlify stores an unset env var as "" in production contexts.
+// The previous `!== undefined` check incorrectly blocked production emails in this case.
+test('EG1 CONTEXT=production, empty allowlist → email sent (not blocked)', async () => {
+  process.env.CONTEXT = 'production';
   process.env.EMAIL_STAGING_ALLOWLIST = '';
   const { sendPollConfirmedEmail } = loadEmail();
   const result = await sendPollConfirmedEmail(SEND_OPTS);
@@ -106,9 +116,29 @@ test('EG5 allowlist match is case-insensitive', async () => {
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
-// EG6: same guard applies to sendEventCancelledEmail
-test('EG6 sendEventCancelledEmail: empty string → email sent', async () => {
+// EG6: fail-closed — non-production context, no allowlist set → blocked
+test('EG6 non-production, no allowlist → fail-closed (blocked)', async () => {
+  // CONTEXT not set → non-production, EMAIL_STAGING_ALLOWLIST not set
+  const { sendPollConfirmedEmail } = loadEmail();
+  const result = await sendPollConfirmedEmail(SEND_OPTS);
+  expect(result.stagingBlocked).toBe(true);
+  expect(result.skipped).toBe(true);
+  expect(mockFetch).not.toHaveBeenCalled();
+});
+
+// EG7: fail-closed — non-production context, empty allowlist → blocked
+test('EG7 non-production, empty allowlist → fail-closed (blocked)', async () => {
   process.env.EMAIL_STAGING_ALLOWLIST = '';
+  const { sendPollConfirmedEmail } = loadEmail();
+  const result = await sendPollConfirmedEmail(SEND_OPTS);
+  expect(result.stagingBlocked).toBe(true);
+  expect(result.skipped).toBe(true);
+  expect(mockFetch).not.toHaveBeenCalled();
+});
+
+// EG8: production context → sendEventCancelledEmail guard off
+test('EG8 CONTEXT=production → sendEventCancelledEmail allowed without allowlist', async () => {
+  process.env.CONTEXT = 'production';
   const { sendEventCancelledEmail } = loadEmail();
   const result = await sendEventCancelledEmail({
     to: 'guest@example.com', name: 'Test', eventTitle: 'Test Event',
@@ -119,29 +149,26 @@ test('EG6 sendEventCancelledEmail: empty string → email sent', async () => {
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
-// EG7: same guard applies to sendDateChangedEmail
-test('EG7 sendDateChangedEmail: empty string → email sent', async () => {
-  process.env.EMAIL_STAGING_ALLOWLIST = '';
-  const { sendDateChangedEmail } = loadEmail();
-  const result = await sendDateChangedEmail({
+// EG9: non-production + address in allowlist → sendEventCancelledEmail allowed
+test('EG9 non-production, address in allowlist → sendEventCancelledEmail sent', async () => {
+  process.env.EMAIL_STAGING_ALLOWLIST = 'guest@example.com';
+  const { sendEventCancelledEmail } = loadEmail();
+  const result = await sendEventCancelledEmail({
     to: 'guest@example.com', name: 'Test', eventTitle: 'Test Event',
-    oldDate: '2026-12-20', newDate: '2026-12-27', eventUrl: 'https://example.com',
-    idempotencyKey: 'ev1-datechange',
+    date: '2026-12-20', idempotencyKey: 'ev1-cancel',
   });
   expect(result.stagingBlocked).toBeUndefined();
-  expect(result.skipped).toBeUndefined();
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
-// EG8: same guard applies to sendPollVoteConfirmedEmail
-test('EG8 sendPollVoteConfirmedEmail: empty string → email sent', async () => {
-  process.env.EMAIL_STAGING_ALLOWLIST = '';
+// EG10: non-production + no allowlist → sendPollVoteConfirmedEmail blocked (fail-closed)
+test('EG10 non-production, no allowlist → sendPollVoteConfirmedEmail blocked', async () => {
   const { sendPollVoteConfirmedEmail } = loadEmail();
   const result = await sendPollVoteConfirmedEmail({
     to: 'guest@example.com', name: 'Test', eventTitle: 'Test Event',
     eventUrl: 'https://example.com', idempotencyKey: 'ev1-vote',
   });
-  expect(result.stagingBlocked).toBeUndefined();
-  expect(result.skipped).toBeUndefined();
-  expect(mockFetch).toHaveBeenCalledTimes(1);
+  expect(result.stagingBlocked).toBe(true);
+  expect(result.skipped).toBe(true);
+  expect(mockFetch).not.toHaveBeenCalled();
 });
