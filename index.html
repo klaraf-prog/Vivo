@@ -1445,7 +1445,7 @@ function buildPollSection(ev) {
         <p class="small" style="margin:0 0 6px;font-weight:600;color:#183b28">Deine Antwort:</p>
         <div class="toggle">
           ${['dabei', 'vielleicht', 'nein'].map(s => {
-            const isGuest = !_currentUser || _currentUser.isAnonymous;
+            const isGuest = !_currentUser || _currentUser.isAnonymous || _isGuestSession;
             const clickFn = isGuest
               ? `_triggerGuestRsvp('${esc(ev.id)}','${s}')`
               : `_rsvpGuest('${esc(ev.id)}','${s}')`;
@@ -1489,35 +1489,36 @@ function buildPollSection(ev) {
   const options = poll.options ? Object.entries(poll.options) : [];
   const allVoterIds = new Set(options.flatMap(([, o]) => o.votes ? Object.keys(o.votes) : []));
   const totalVoters = allVoterIds.size;
-  const voterKey = (_currentUser && !_currentUser.isAnonymous)
+  // Guest sessions use custom-token Firebase auth (non-anonymous) but vote via guestId key
+  const voterKey = (_currentUser && !_currentUser.isAnonymous && !_isGuestSession)
     ? _currentUser.uid
     : 'g_' + getGuestId(ev.id);
   const myVotes = new Set();
   options.forEach(([optId, o]) => { if (o.votes && o.votes[voterKey]) myVotes.add(optId); });
 
-  const anonName  = !_currentUser ? (localStorage.getItem('vivo_poll_anon_name') || '') : '';
-  const anonEmail = !_currentUser ? (localStorage.getItem('vivo_guest_email') || '') : '';
-  const anonHeader = !_currentUser ? `
-    <div style="background:#fff;border-radius:12px;border:1px solid var(--line);padding:16px;margin-bottom:12px">
-      <p class="small" style="margin:0 0 8px;font-weight:500">${_t('poll_vote_as')}</p>
-      <input type="text" id="poll-anon-inp" value="${esc(anonName)}"
-        placeholder="Dein Name, z.B. Max Mustermann"
-        oninput="localStorage.setItem('vivo_poll_anon_name',this.value)"
-        class="field" style="margin-bottom:8px">
-      <input type="email" id="poll-email-inp" value="${esc(anonEmail)}"
-        placeholder="E-Mail (für Terminbenachrichtigungen)"
-        oninput="localStorage.setItem('vivo_guest_email',this.value)"
-        class="field" style="margin-bottom:4px">
-      <p class="small" style="margin:0 0 10px;color:var(--muted);font-size:11px">Deine E-Mail wird ausschließlich für Benachrichtigungen zu diesem Event verwendet.</p>
-      <p class="small" style="margin:0;text-align:center">
+  // Guest name hint — only shown when Firebase auth hasn't loaded yet (brief loading state).
+  // Once the invite-link custom token is exchanged, _currentUser is set and this disappears.
+  // Name/email collection for voting is handled by the _gpm modal (same as guest RSVP).
+  const savedGuestName = localStorage.getItem('vivo_poll_anon_name') || '';
+  const anonHeader = (!_currentUser && !_isGuestSession) ? `
+    <div style="background:#fff;border-radius:12px;border:1px solid var(--line);padding:14px 16px;margin-bottom:12px">
+      <p class="small" style="margin:0 0 6px;font-weight:500">Als Gast abstimmen</p>
+      <p class="small" style="margin:0;color:var(--muted)">Klicke auf „Abstimmen" — du wirst nach deinem Namen gefragt.</p>
+      <p class="small" style="margin:6px 0 0;text-align:center">
         oder <button onclick="nav('Profile')" style="border:0;background:none;color:#277c42;font-weight:700;cursor:pointer">Einloggen</button>
         — dann wird dein Name automatisch verwendet
       </p>
     </div>` : '';
+  const guestBadge = _isGuestSession && savedGuestName ? `
+    <div style="display:flex;align-items:center;gap:8px;padding:10px 14px;background:#f0f8f4;border-radius:10px;margin-bottom:12px">
+      <span style="font-size:13px;color:#287e43">👤 Abstimmen als <strong>${esc(savedGuestName)}</strong></span>
+      <button onclick="_clearGuestPollIdentity()" style="border:0;background:none;color:var(--muted);font-size:11px;cursor:pointer;margin-left:auto">ändern</button>
+    </div>` : '';
 
   const uidToName = {};
   if (ev.rsvps) Object.values(ev.rsvps).forEach(r => { if (r.userId) uidToName[r.userId] = r.name; });
-  if (_currentUser) uidToName[_currentUser.uid] = (_userData && _userData.profile && _userData.profile.displayName) || _currentUser.displayName || (_currentUser.email ? _currentUser.email.split('@')[0] : 'Du');
+  if (_currentUser && !_isGuestSession) uidToName[_currentUser.uid] = (_userData && _userData.profile && _userData.profile.displayName) || _currentUser.displayName || (_currentUser.email ? _currentUser.email.split('@')[0] : 'Du');
+  if (_isGuestSession) uidToName['g_' + getGuestId(ev.id)] = localStorage.getItem('vivo_poll_anon_name') || 'Du';
 
   const cards = options.map(([optId, opt]) => {
     const voteCount = opt.votes ? Object.keys(opt.votes).length : 0;
@@ -1556,7 +1557,7 @@ function buildPollSection(ev) {
   const convCard2 = _isGuestSession && _convState(ev.id) !== 'done'
     ? _guestConversionCard(ev.id) : '';
   return `<h2 class="section">${_t('poll_section_title')} <span class="tag">${totalVoters}</span></h2>
-  ${anonHeader}${cards || '<div class="empty">Noch keine Optionen</div>'}${convCard2}`;
+  ${anonHeader}${guestBadge}${cards || '<div class="empty">Noch keine Optionen</div>'}${convCard2}`;
 }
 
 async function togglePollVote(eventId, optionId) {
@@ -1579,55 +1580,52 @@ async function togglePollVote(eventId, optionId) {
       await _refreshUserData();
     } catch (e) { console.error('[someday] poll vote error:', e); _pollToast('Fehler beim Abstimmen'); }
   } else {
-    // ── Guest user ─────────────────────────────────────────────────────────
-    const nameInp = document.getElementById('poll-anon-inp');
-    const name    = (nameInp ? nameInp.value.trim() : '') || localStorage.getItem('vivo_poll_anon_name') || '';
-    if (!name) {
-      if (nameInp) { nameInp.focus(); nameInp.style.borderColor = '#e74c3c'; setTimeout(() => nameInp.style.borderColor = '', 2500); }
-      _pollToast('Bitte gib zuerst deinen Namen ein');
-      return;
-    }
-    if (!inviteToken) {
-      _pollToast('Kein gültiger Einladungslink — bitte nutze den Original-Link');
-      return;
-    }
-    localStorage.setItem('vivo_poll_anon_name', name);
-    const guestId = getGuestId(eventId);
-    // Save guest profile (name + email) — fire-and-forget, does not block voting
-    const emailInp = document.getElementById('poll-email-inp');
-    const guestEmail = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
-    if (guestEmail) {
-      localStorage.setItem('vivo_guest_email', guestEmail);
-      // Profile writes require Firebase auth (grantedEvent claim) + guestSecret.
-      // The guestSecret is 128-bit random generated once per guest+event in localStorage.
-      // Its hash is stored server-side on first write to prevent impersonation.
-      const _doSaveProfile = async () => {
-        if (!_currentUser || !_isGuestSession) return { ok: false }; // require guest Firebase session
-        let idToken;
-        try { idToken = await _currentUser.getIdToken(); } catch { return { ok: false }; }
-        const guestSecret = getGuestSecret(eventId);
-        return fetch('/.netlify/functions/guest-profile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
-          body: JSON.stringify({ eventId, guestId, name, email: guestEmail, guestSecret }),
-        });
-      };
-      _doSaveProfile().catch(() => {});
-    }
-    try {
-      const res = await fetch('/.netlify/functions/poll-vote', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ eventId, optionId, inviteToken, guestId, guestName: name }),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        _pollToast('Fehler: ' + (d.error || `HTTP ${res.status}`));
-        return;
-      }
-      await _refreshGuestEventData(eventId, inviteToken);
-    } catch (e) { console.error('[someday] poll vote error:', e); _pollToast('Fehler beim Abstimmen'); }
+    // ── Guest user — reuse _gpm (guest profile modal) for name/email collection ──
+    _triggerGuestPollVote(eventId, optionId);
   }
+}
+
+// Triggers guest poll voting — shows _gpm modal for name/email if not yet saved
+function _triggerGuestPollVote(eventId, optionId) {
+  const inviteToken = _getStoredInviteToken(eventId);
+  if (!inviteToken) { _pollToast('Kein gültiger Einladungslink — bitte nutze den Original-Link'); return; }
+  const name  = localStorage.getItem('vivo_poll_anon_name') || '';
+  const email = localStorage.getItem('vivo_guest_email') || '';
+  const saved = !!localStorage.getItem('vivo_gp_saved_' + eventId);
+  if (name && email && saved) {
+    _executePollVoteAsGuest(eventId, optionId, name);
+    return;
+  }
+  _gpm = { eventId, pendingStatus: null, pendingPollVote: { eventId, optionId }, name, email, err: '', submitting: false };
+  render();
+}
+
+async function _executePollVoteAsGuest(eventId, optionId, guestName) {
+  const inviteToken = _getStoredInviteToken(eventId);
+  if (!inviteToken) { _pollToast('Kein gültiger Einladungslink — bitte nutze den Original-Link'); return; }
+  const guestId = getGuestId(eventId);
+  try {
+    const res = await fetch('/.netlify/functions/poll-vote', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ eventId, optionId, inviteToken, guestId, guestName }),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      _pollToast('Fehler: ' + (d.error || `HTTP ${res.status}`));
+      return;
+    }
+    await _refreshGuestEventData(eventId, inviteToken);
+  } catch (e) { console.error('[someday] poll vote error:', e); _pollToast('Fehler beim Abstimmen'); }
+}
+
+function _clearGuestPollIdentity() {
+  try {
+    localStorage.removeItem('vivo_poll_anon_name');
+    localStorage.removeItem('vivo_guest_email');
+    // Keep guestId and guestSecret — they bind votes already cast to this guest
+  } catch {}
+  render();
 }
 
 async function confirmPollOption(eventId, optionId, date, time) {
@@ -2742,10 +2740,15 @@ function _authEventPage() {
       if (evts && evts[id]) { spaceName = ((_userData.spaces[sId] || {}).name) || 'Personal'; break; }
     }
   }
+  const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
+  // Spaceless polls have no space association → "Personal" is misleading
+  if (spaceName === 'Personal' && hasPoll) spaceName = 'Terminabstimmung';
   const label = myStatus ? (_rsvpToLabel[myStatus] || myStatus) : 'No RSVP';
   const rsvpList = Object.values(ev.rsvps || {});
   const goingCount = rsvpList.filter(r => r.status === 'dabei').length;
-  const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
+  const pollVoterCount = hasPoll && ev.poll && ev.poll.active && ev.poll.options
+    ? new Set(Object.values(ev.poll.options).flatMap(o => o.votes ? Object.keys(o.votes) : [])).size
+    : 0;
   const evWithId = { ...ev, id };
   const _invTok = ev.inviteToken || null;
   const _invUrl = isCreator && _invTok
@@ -2790,7 +2793,7 @@ function _authEventPage() {
       ${ev.time ? `<p>${esc(ev.time)}</p>` : ''}
       ${ev.location ? `<p>⌖ ${esc(ev.location)}</p>` : ''}
       ${ev.details ? `<p>${esc(ev.details)}</p>` : ''}
-      <div class="small">${goingCount} going · Your RSVP: ${esc(label)}</div>
+      <div class="small">${hasPoll && ev.poll && ev.poll.active ? `Abstimmung offen · ${pollVoterCount} Stimme${pollVoterCount !== 1 ? 'n' : ''}` : `${goingCount} going · Your RSVP: ${esc(label)}`}</div>
     </div>
     ${shareSection}
     ${rsvpSection}
@@ -2919,9 +2922,14 @@ async function _submitGpm() {
     localStorage.setItem('vivo_poll_anon_name', name);
     localStorage.setItem('vivo_guest_email', email);
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
+    const pendingPollVote = _gpm.pendingPollVote;
     _gpm = null;
     render();
-    _executeGuestRsvp(eventId, fbStatus);
+    if (pendingPollVote) {
+      _executePollVoteAsGuest(pendingPollVote.eventId, pendingPollVote.optionId, name);
+    } else {
+      _executeGuestRsvp(eventId, fbStatus);
+    }
   } catch (e) {
     _gpm.submitting = false;
     _gpm.err = 'Verbindungsfehler. Bitte erneut versuchen.';
