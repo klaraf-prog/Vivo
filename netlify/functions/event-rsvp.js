@@ -53,6 +53,9 @@ exports.handler = async (event) => {
 
   const profile   = (await db.ref(`users/${uid}`).once('value')).val() || {};
   const guestName = typeof body.guestName === 'string' ? body.guestName.trim().slice(0, 100) : '';
+  if (decoded.grantedEvent && !guestName) {
+    return json(400, { error: 'guestName required for guest RSVP' });
+  }
   // For custom-token guests guestName takes priority (they have no RTDB profile)
   const name      = (decoded.grantedEvent ? guestName : null) || profile.displayName || guestName || decoded.email || uid;
 

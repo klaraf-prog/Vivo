@@ -2729,7 +2729,13 @@ function _authEventPage() {
   const myUid    = _currentUser ? _currentUser.uid : null;
   const isCreator = !isGuest && myUid && ev.createdBy === myUid;
   const myStatus = isGuest
-    ? (localStorage.getItem('vivo_rsvp_guest_' + id) || null)
+    ? (() => {
+        if (_currentUser && ev && ev.rsvps) {
+          const rsvpEntry = Object.values(ev.rsvps).find(r => r.userId === _currentUser.uid);
+          if (rsvpEntry) return rsvpEntry.status;
+        }
+        return localStorage.getItem('vivo_rsvp_guest_' + id) || null;
+      })()
     : ((_userData.userEvents || {})[id]);
   let spaceName = 'Personal';
   if (_userData.spaceEvents && _userData.spaces) {
@@ -2877,24 +2883,23 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
     }
     guestName = resolvedName;
     localStorage.setItem('vivo_poll_anon_name', guestName);
-    // Fire-and-forget: save guest profile for email notifications
+    // Profile save is sequential (before RSVP) so guestProfiles is populated
+    // before any email trigger (e.g. poll-confirm.js) reads it.
     if (_currentUser && _isGuestSession) {
       const emailInp = document.getElementById('poll-email-inp');
       const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
       if (email) {
         localStorage.setItem('vivo_guest_email', email);
-        (async () => {
-          try {
-            const idToken = await _currentUser.getIdToken();
-            const guestId = getGuestId(eventId);
-            const guestSecret = getGuestSecret(eventId);
-            await fetch('/.netlify/functions/guest-profile', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
-              body: JSON.stringify({ eventId, guestId, name: guestName, email, guestSecret }),
-            });
-          } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
-        })();
+        try {
+          const idToken = await _currentUser.getIdToken();
+          const guestId = getGuestId(eventId);
+          const guestSecret = getGuestSecret(eventId);
+          await fetch('/.netlify/functions/guest-profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+            body: JSON.stringify({ eventId, guestId, name: guestName, email, guestSecret }),
+          });
+        } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
       }
     }
   }
@@ -2911,17 +2916,22 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       const token = await _currentUser.getIdToken();
       const body  = { eventId, status: fbStatus };
       if (guestName) body.guestName = String(guestName).trim().slice(0, 100);
-      await fetch('/.netlify/functions/event-rsvp', {
+      const rsvpRes = await fetch('/.netlify/functions/event-rsvp', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body:   JSON.stringify(body),
       });
+      if (rsvpRes.ok) {
+        const invTok = localStorage.getItem('vivo_invite_' + eventId);
+        if (invTok) _refreshGuestEventData(eventId, invTok).catch(() => {});
+      }
     } catch (e) { console.warn('[someday] guest RSVP error:', e.message); }
   }
 }
 
 // RSVP for guests on events with a fixed date (no poll — Flow B).
-// Validates name before submitting, saves guest profile fire-and-forget, then calls _rsvp().
+// Validates name, saves guest profile sequentially (before RSVP) when email is provided,
+// then calls _rsvp() with the validated name.
 async function _rsvpCheckGuestIdentity(eventId, status) {
   const nameInp = document.getElementById('guest-name-rsvp');
   const name = (nameInp ? nameInp.value.trim() : '') || localStorage.getItem('vivo_poll_anon_name') || '';
@@ -2935,29 +2945,31 @@ async function _rsvpCheckGuestIdentity(eventId, status) {
     return;
   }
   localStorage.setItem('vivo_poll_anon_name', name);
-  try { localStorage.setItem('vivo_rsvp_guest_' + eventId, status); } catch {}
-  render();
-  // Fire-and-forget: save guest profile for email notifications
+  // Profile save is sequential (before RSVP) so guestProfiles is populated
+  // before any email trigger reads it.
   if (_currentUser && _isGuestSession) {
     const emailInp = document.getElementById('guest-email-rsvp');
     const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
     if (email) {
       localStorage.setItem('vivo_guest_email', email);
-      (async () => {
-        try {
-          const idToken = await _currentUser.getIdToken();
-          const guestId = getGuestId(eventId);
-          const guestSecret = getGuestSecret(eventId);
-          await fetch('/.netlify/functions/guest-profile', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
-            body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
-          });
-        } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
-      })();
+      try {
+        const idToken = await _currentUser.getIdToken();
+        const guestId = getGuestId(eventId);
+        const guestSecret = getGuestSecret(eventId);
+        await fetch('/.netlify/functions/guest-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+          body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
+        });
+      } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
     }
   }
+  try { localStorage.setItem('vivo_rsvp_guest_' + eventId, status); } catch {}
+  render();
   await _rsvp(eventId, status, name);
+  // Refresh event data to sync RSVP status from DB after successful submission
+  const invTok = localStorage.getItem('vivo_invite_' + eventId);
+  if (invTok) _refreshGuestEventData(eventId, invTok).catch(() => {});
 }
 
 // Realtime updates for guests: poll every 30 s while guest event view is open.
