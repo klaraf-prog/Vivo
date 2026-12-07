@@ -58,19 +58,22 @@ function esc(s) {
 function getGuestId(eventId) { return 'testguestid123'; }
 function getGuestSecret(eventId) { return 'a'.repeat(32); }
 
-function _showToast(msg) { window._lastToast = msg; }
+function _showToast(msg, isError) { window._lastToast = msg; window._lastToastIsError = !!isError; }
 function render() {}
 async function _refreshGuestEventData(eventId, token) { return Promise.resolve(); }
 async function _rsvp(eventId, status, name) {
   window._lastRsvp = { eventId, status, name };
 }
 
-// Track fetch calls for assertion
+// Track fetch calls; _fetchResponses allows per-URL override for error testing
 window._fetchCalls = [];
+window._fetchResponses = {};
 const _origFetch = window.fetch;
 window.fetch = async (url, opts) => {
   window._fetchCalls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
-  return { ok: true, json: async () => ({}) };
+  const override = window._fetchResponses[url];
+  if (override) return { ok: override.ok, status: override.status || (override.ok ? 200 : 400), json: async () => override.json || {} };
+  return { ok: true, status: 200, json: async () => ({}) };
 };
 
 // ── Functions under test (copied verbatim from index.html post-fix) ───────────
@@ -95,16 +98,29 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
       if (email) {
         localStorage.setItem('vivo_guest_email', email);
+        let profileSaved = false;
         try {
           const idToken = await _currentUser.getIdToken();
           const guestId = getGuestId(eventId);
           const guestSecret = getGuestSecret(eventId);
-          await fetch('/.netlify/functions/guest-profile', {
+          const profileRes = await fetch('/.netlify/functions/guest-profile', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
             body: JSON.stringify({ eventId, guestId, name: guestName, email, guestSecret }),
           });
-        } catch (e) {}
+          if (profileRes.ok) {
+            profileSaved = true;
+          } else {
+            const errBody = await profileRes.json().catch(() => ({}));
+            console.warn('[someday] guest-profile failed:', profileRes.status, errBody.error || '');
+            if (profileRes.status === 400) {
+              try { localStorage.removeItem('vivo_guest_email'); } catch {}
+              if (emailInp) emailInp.value = '';
+            }
+          }
+        } catch (e) { console.warn('[someday] guest profile network error:', e.message); }
+        if (profileSaved) _showToast('Du wirst per E-Mail benachrichtigt.');
+        else _showToast('E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', true);
       }
     }
   }
@@ -150,16 +166,29 @@ async function _rsvpCheckGuestIdentity(eventId, status) {
     const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
     if (email) {
       localStorage.setItem('vivo_guest_email', email);
+      let profileSaved = false;
       try {
         const idToken = await _currentUser.getIdToken();
         const guestId = getGuestId(eventId);
         const guestSecret = getGuestSecret(eventId);
-        await fetch('/.netlify/functions/guest-profile', {
+        const profileRes = await fetch('/.netlify/functions/guest-profile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
           body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
         });
-      } catch (e) {}
+        if (profileRes.ok) {
+          profileSaved = true;
+        } else {
+          const errBody = await profileRes.json().catch(() => ({}));
+          console.warn('[someday] guest-profile failed:', profileRes.status, errBody.error || '');
+          if (profileRes.status === 400) {
+            try { localStorage.removeItem('vivo_guest_email'); } catch {}
+            if (emailInp) emailInp.value = '';
+          }
+        }
+      } catch (e) { console.warn('[someday] guest profile network error:', e.message); }
+      if (profileSaved) _showToast('Du wirst per E-Mail benachrichtigt.');
+      else _showToast('E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', true);
     }
   }
   try { localStorage.setItem('vivo_rsvp_guest_' + eventId, status); } catch {}
@@ -241,7 +270,7 @@ async function runTests() {
       await page.close();
     }
 
-    // B4: with name + email → guest-profile fetch called BEFORE event-rsvp fetch
+    // B4: with name + email → guest-profile fetch called, success toast shown
     {
       const page = await ctx.newPage();
       await page.goto(BASE);
@@ -251,11 +280,59 @@ async function runTests() {
       await page.waitForTimeout(300);
       const fetchCalls = await page.evaluate(() => window._fetchCalls.map(c => c.url));
       const profileIdx = fetchCalls.indexOf('/.netlify/functions/guest-profile');
-      const rsvpIdx = fetchCalls.findIndex(u => u.includes('event-rsvp'));
+      const toast = await page.evaluate(() => window._lastToast);
+      const toastIsError = await page.evaluate(() => window._lastToastIsError);
       assert('B4 guest-profile fetch occurs', profileIdx !== -1, `calls=${JSON.stringify(fetchCalls)}`);
-      // event-rsvp is called via _rsvp → fetch not in this fixture (goes through _rsvp mock)
-      // but guest-profile must be the first fetch
-      assert('B4 guest-profile called before any other fetch', profileIdx === 0, `profileIdx=${profileIdx}`);
+      assert('B4 guest-profile called first', profileIdx === 0, `profileIdx=${profileIdx}`);
+      assert('B4-ok success toast shown', toast === 'Du wirst per E-Mail benachrichtigt.', `toast="${toast}"`);
+      assert('B4-ok toast not flagged as error', toastIsError === false, `isError=${toastIsError}`);
+      await page.close();
+    }
+
+    // B4-err: guest-profile returns 400 → error toast, email cleared from localStorage, RSVP still proceeds
+    {
+      const page = await ctx.newPage();
+      await page.goto(BASE);
+      await page.evaluate(() => {
+        window._fetchResponses['/.netlify/functions/guest-profile'] = { ok: false, status: 400, json: { error: 'invalid email' } };
+      });
+      await page.fill('#guest-name-rsvp', 'Max Mustermann');
+      await page.fill('#guest-email-rsvp', 'bad-email');
+      await page.click('#btn-dabei-b');
+      await page.waitForTimeout(300);
+      const toast = await page.evaluate(() => window._lastToast);
+      const toastIsError = await page.evaluate(() => window._lastToastIsError);
+      const storedEmail = await page.evaluate(() => localStorage.getItem('vivo_guest_email'));
+      const lastRsvp = await page.evaluate(() => window._lastRsvp);
+      assert('B4-err error toast shown', toast === 'E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', `toast="${toast}"`);
+      assert('B4-err toast flagged as error', toastIsError === true, `isError=${toastIsError}`);
+      assert('B4-err email removed from localStorage', storedEmail === null, `stored="${storedEmail}"`);
+      assert('B4-err RSVP still proceeds', lastRsvp && lastRsvp.name === 'Max Mustermann', JSON.stringify(lastRsvp));
+      await page.close();
+    }
+
+    // B4-net: network error on guest-profile → error toast shown, RSVP still proceeds
+    {
+      const page = await ctx.newPage();
+      await page.goto(BASE);
+      await page.evaluate(() => {
+        const orig = window.fetch;
+        window.fetch = async (url, opts) => {
+          window._fetchCalls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+          if (url === '/.netlify/functions/guest-profile') throw new Error('Network error');
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+      });
+      await page.fill('#guest-name-rsvp', 'Max Mustermann');
+      await page.fill('#guest-email-rsvp', 'max@example.com');
+      await page.click('#btn-dabei-b');
+      await page.waitForTimeout(300);
+      const toast = await page.evaluate(() => window._lastToast);
+      const toastIsError = await page.evaluate(() => window._lastToastIsError);
+      const lastRsvp = await page.evaluate(() => window._lastRsvp);
+      assert('B4-net error toast shown', toast === 'E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', `toast="${toast}"`);
+      assert('B4-net toast flagged as error', toastIsError === true, `isError=${toastIsError}`);
+      assert('B4-net RSVP still proceeds', lastRsvp && lastRsvp.name === 'Max Mustermann', JSON.stringify(lastRsvp));
       await page.close();
     }
 

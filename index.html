@@ -1604,7 +1604,7 @@ async function togglePollVote(eventId, optionId) {
       // The guestSecret is 128-bit random generated once per guest+event in localStorage.
       // Its hash is stored server-side on first write to prevent impersonation.
       const _doSaveProfile = async () => {
-        if (!_currentUser || !_isGuestSession) return { ok: false }; // require guest Firebase session
+        if (!_currentUser || !_isGuestSession) return { ok: false };
         let idToken;
         try { idToken = await _currentUser.getIdToken(); } catch { return { ok: false }; }
         const guestSecret = getGuestSecret(eventId);
@@ -1614,7 +1614,22 @@ async function togglePollVote(eventId, optionId) {
           body: JSON.stringify({ eventId, guestId, name, email: guestEmail, guestSecret }),
         });
       };
-      _doSaveProfile().catch(() => {});
+      _doSaveProfile().then(res => {
+        if (!res || res.status === undefined) return;
+        if (res.ok) {
+          _showToast('Du wirst per E-Mail benachrichtigt.');
+        } else {
+          if (res.status === 400) {
+            try { localStorage.removeItem('vivo_guest_email'); } catch {}
+            if (emailInp) emailInp.value = '';
+          }
+          res.json().catch(() => ({})).then(b => console.warn('[someday] guest-profile failed:', res.status, b.error || ''));
+          _showToast('E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', true);
+        }
+      }).catch(e => {
+        console.warn('[someday] guest profile network error:', e.message);
+        _showToast('E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', true);
+      });
     }
     try {
       const res = await fetch('/.netlify/functions/poll-vote', {
@@ -2890,6 +2905,7 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
       if (email) {
         localStorage.setItem('vivo_guest_email', email);
+        let profileSaved = false;
         try {
           const idToken = await _currentUser.getIdToken();
           const guestId = getGuestId(eventId);
@@ -2899,16 +2915,19 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
             body: JSON.stringify({ eventId, guestId, name: guestName, email, guestSecret }),
           });
-          if (!profileRes.ok) {
+          if (profileRes.ok) {
+            profileSaved = true;
+          } else {
             const errBody = await profileRes.json().catch(() => ({}));
             console.warn('[someday] guest-profile failed:', profileRes.status, errBody.error || '');
             if (profileRes.status === 400) {
-              // Invalid email — remove so the user is not stuck with a bad stored value
               try { localStorage.removeItem('vivo_guest_email'); } catch {}
               if (emailInp) emailInp.value = '';
             }
           }
         } catch (e) { console.warn('[someday] guest profile network error:', e.message); }
+        if (profileSaved) _showToast('Du wirst per E-Mail benachrichtigt.');
+        else _showToast('E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', true);
       }
     }
   }
@@ -2961,6 +2980,7 @@ async function _rsvpCheckGuestIdentity(eventId, status) {
     const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
     if (email) {
       localStorage.setItem('vivo_guest_email', email);
+      let profileSaved = false;
       try {
         const idToken = await _currentUser.getIdToken();
         const guestId = getGuestId(eventId);
@@ -2970,16 +2990,19 @@ async function _rsvpCheckGuestIdentity(eventId, status) {
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
           body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
         });
-        if (!profileRes.ok) {
+        if (profileRes.ok) {
+          profileSaved = true;
+        } else {
           const errBody = await profileRes.json().catch(() => ({}));
           console.warn('[someday] guest-profile failed:', profileRes.status, errBody.error || '');
           if (profileRes.status === 400) {
-            // Invalid email — remove so the user is not stuck with a bad stored value
             try { localStorage.removeItem('vivo_guest_email'); } catch {}
             if (emailInp) emailInp.value = '';
           }
         }
       } catch (e) { console.warn('[someday] guest profile network error:', e.message); }
+      if (profileSaved) _showToast('Du wirst per E-Mail benachrichtigt.');
+      else _showToast('E-Mail-Benachrichtigung konnte nicht eingerichtet werden.', true);
     }
   }
   try { localStorage.setItem('vivo_rsvp_guest_' + eventId, status); } catch {}
