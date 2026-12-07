@@ -2,8 +2,10 @@
 // Cancels an event. Only the event creator may call this.
 // Sets events/$eventId/cancelled = true, removes spaceEvents entries,
 // and marks spaceMessages event cards as cancelled so live listeners update.
+// Also sends idempotent cancellation emails to guests who RSVPed dabei/vielleicht.
 // Uses Admin SDK — bypasses RTDB security rules (server-side only).
 const { initAdmin, verifyUserToken, json } = require('./_studio-shared');
+const { sendEventCancelledEmail }          = require('./_email');
 
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
@@ -79,6 +81,49 @@ exports.handler = async (event) => {
   }
   if (Object.keys(notifUpdates).length) {
     await db.ref().update(notifUpdates);
+  }
+
+  // Send cancellation emails to guests who RSVPed dabei or vielleicht
+  const rsvpsData = ev.rsvps || {};
+  const guestUids = Object.values(rsvpsData)
+    .filter(r => r.userId && r.userId.startsWith('guest_') &&
+                 (r.status === 'dabei' || r.status === 'vielleicht'))
+    .map(r => r.userId);
+
+  if (guestUids.length > 0) {
+    const uidMapSnap  = await db.ref(`guestProfiles/${eventId}/_uid_map`).once('value');
+    const uidMap      = uidMapSnap.val() || {};
+    const appOrigin   = (process.env.APP_ORIGIN || '').replace(/\/$/, '');
+    const tokenSnap   = await db.ref(`inviteTokens/${eventId}`).once('value');
+    const inviteToken = tokenSnap.val() || '';
+
+    await Promise.all(guestUids.map(async (gUid) => {
+      const guestId = uidMap[gUid];
+      if (!guestId) return;
+      const gpSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
+      const gp     = gpSnap.val();
+      if (!gp || !gp.email) return;
+
+      const notifRef  = db.ref(`emailNotified/${eventId}/event_cancelled/${guestId}`);
+      const notifSnap = await notifRef.once('value');
+      if (notifSnap.exists()) return;
+
+      try {
+        const result = await sendEventCancelledEmail({
+          to:             gp.email,
+          name:           gp.name || 'Gast',
+          eventTitle:     ev.title || 'Event',
+          date:           ev.date  || null,
+          time:           ev.time  || null,
+          idempotencyKey: `${eventId}-${guestId}-cancelled`,
+        });
+        if (result && result.ok) {
+          await notifRef.set(true);
+        }
+      } catch (e) {
+        console.error('[event-cancel] guest email error for', guestId, ':', e.message);
+      }
+    }));
   }
 
   return json(200, { ok: true, cancelledSpaces: linkedSpaceIds.length });

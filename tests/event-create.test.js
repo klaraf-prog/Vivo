@@ -216,11 +216,23 @@ test('EC6 creates event with pollOptions (date poll) → 201', async () => {
   expect(body.ok).toBe(true);
   expect(typeof body.eventId).toBe('string');
 
-  // Poll sub-tree must be written
+  // Poll sub-tree must be embedded inside the event object (not a separate path).
+  // Before the fix, 'events/ev.../poll' was a separate updates key (ancestor/descendant
+  // conflict → 502). The fix embeds newEvent.poll so the update key is 'events/ev...' only.
   const allCalls = mockRootUpdate.mock.calls;
+  const eventWritten = allCalls
+    .flatMap(c => c)
+    .flatMap(arg => Object.entries(arg))
+    .find(([k]) => k.startsWith('events/'));
+  expect(eventWritten).toBeTruthy();
+  const writtenEvent = eventWritten[1];
+  expect(writtenEvent.poll).toBeDefined();
+  expect(writtenEvent.poll.active).toBe(true);
+  expect(typeof writtenEvent.poll.options).toBe('object');
+  expect(Object.keys(writtenEvent.poll.options).length).toBe(2);
+  // No separate 'events/ev.../poll' path (which would cause a Firebase conflict error)
   const writtenPaths = allCalls.flatMap(c => c.flatMap(arg => Object.keys(arg)));
-  const pollPath = writtenPaths.find(p => p.includes('/poll'));
-  expect(pollPath).toBeTruthy();
+  expect(writtenPaths.some(p => /^events\/[^/]+\/poll$/.test(p))).toBe(false);
 });
 
 // ── EC7: pollOptions validation ───────────────────────────────────────────────
@@ -296,4 +308,68 @@ test('EC8 invite notification message contains emoji + title', async () => {
     .find(v => v && v.message);
   expect(notifData).toBeTruthy();
   expect(notifData.message).toContain('🩰 Schwanensee');
+});
+
+// ── EC9: spaceless poll creation (regression guard for 502 bug) ───────────────
+// Before the fix, event-create.js added both 'events/ev...' (parent) and
+// 'events/ev.../poll' (child) to the same multi-path update object.
+// Firebase Admin SDK rejects ancestor/descendant path overlap → Netlify 502.
+// The fix embeds poll inside newEvent so only 'events/ev...' appears.
+
+test('EC9 spaceless poll creates event without ancestor/descendant path conflict → 201', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
+
+  mockRef.mockImplementation((path) => {
+    const ref = { once: jest.fn(), update: mockRootUpdate, push: mockPushKey, _path: path };
+    ref.once.mockImplementation(async () => {
+      if (path === 'users/u1') return { val: () => ({ displayName: 'Alice' }), exists: () => true };
+      return { val: () => null, exists: () => false };
+    });
+    if (!path || path === '/') ref.update = mockRootUpdate;
+    return ref;
+  });
+
+  const { handler } = load();
+  const r = await handler(makeEvent({
+    title: 'Wann passt euch?',
+    spaceIds: [],          // no Space — the failure scenario
+    pollOptions: [
+      { date: '2026-12-20' },
+      { date: '2026-12-21', time: '18:00' },
+      { date: '2026-12-22', time: '19:30' },
+    ],
+  }));
+
+  expect(r.statusCode).toBe(201);
+  const body = JSON.parse(r.body);
+  expect(body.ok).toBe(true);
+  expect(typeof body.eventId).toBe('string');
+  expect(typeof body.inviteToken).toBe('string');
+
+  const allCalls = mockRootUpdate.mock.calls;
+  const writtenPaths = allCalls.flatMap(c => c.flatMap(arg => Object.keys(arg)));
+
+  // No separate /poll child path (the conflict path that caused 502)
+  expect(writtenPaths.some(p => /^events\/[^/]+\/poll$/.test(p))).toBe(false);
+
+  // Poll is inside the event object at the top-level events/ write
+  const eventEntry = allCalls
+    .flatMap(c => c)
+    .flatMap(arg => Object.entries(arg))
+    .find(([k]) => k.startsWith('events/'));
+  expect(eventEntry).toBeTruthy();
+  const ev = eventEntry[1];
+  expect(ev.poll).toBeDefined();
+  expect(ev.poll.active).toBe(true);
+  expect(Object.keys(ev.poll.options)).toHaveLength(3);
+
+  // Options preserve time only when provided
+  const optVals = Object.values(ev.poll.options);
+  const withTime    = optVals.filter(o => o.time !== undefined);
+  const withoutTime = optVals.filter(o => o.time === undefined);
+  expect(withTime).toHaveLength(2);
+  expect(withoutTime).toHaveLength(1);
+
+  // inviteToken is written (share link must work)
+  expect(writtenPaths.some(p => p.startsWith('inviteTokens/'))).toBe(true);
 });

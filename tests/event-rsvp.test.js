@@ -2,7 +2,13 @@
 // Unit tests for netlify/functions/event-rsvp.js
 // ER0: module loads, ER1: method guard, ER2: auth guard, ER3: validation,
 // ER4: creator can RSVP, ER5: invited user can RSVP, ER6: space-member can RSVP,
-// ER7: stranger is denied, ER8: writes correct RTDB paths
+// ER7: stranger is denied, ER8: writes correct RTDB paths,
+// ER9: guest name from validated profile, ER10: no profile → 400,
+// ER11: dabei + guest email → emailNotified written, ER12: incomplete profile → 400
+
+jest.mock('../netlify/functions/_email', () => ({
+  sendPollConfirmedEmail: jest.fn().mockResolvedValue({ ok: true }),
+}));
 
 const FAKE_SA_JSON = JSON.stringify({
   type: 'service_account', project_id: 'someday-test',
@@ -14,6 +20,7 @@ const FAKE_SA_JSON = JSON.stringify({
 
 const mockVerifyIdToken = jest.fn();
 const mockRootUpdate    = jest.fn();
+const mockSet           = jest.fn();
 const mockPushKey       = jest.fn(() => ({ key: 'rsvp_new_key' }));
 
 // Per-path once responses, set via mockOnceMap before each test
@@ -22,7 +29,8 @@ let mockOnceMap = {};
 const mockRef = jest.fn((path) => ({
   once: jest.fn().mockImplementation(async () => mockOnceMap[path] || { val: () => null, exists: () => false }),
   update: mockRootUpdate,
-  push: mockPushKey,
+  push:   mockPushKey,
+  set:    mockSet,
 }));
 const mockDatabase      = jest.fn(() => ({ ref: mockRef }));
 const mockAuth_         = jest.fn(() => ({ verifyIdToken: mockVerifyIdToken }));
@@ -39,6 +47,7 @@ beforeEach(() => {
   require('firebase-admin').apps.length = 0;
   mockVerifyIdToken.mockReset();
   mockRootUpdate.mockReset().mockResolvedValue();
+  mockSet.mockReset().mockResolvedValue();
   mockRef.mockClear();
   mockOnceMap = {};
   mockInitializeApp.mockReset();
@@ -180,4 +189,67 @@ test('ER8 successful RSVP writes userEvents and rsvps paths', async () => {
   const arg = mockRootUpdate.mock.calls[0][0];
   expect(arg).toHaveProperty('userEvents/creator1/ev1', 'dabei');
   expect(Object.keys(arg).some(p => p.startsWith('events/ev1/rsvps/'))).toBe(true);
+});
+
+// ── ER9: guest name from validated profile ────────────────────────────────
+
+test('ER9 guest with _uid_map uses profile name in RSVP', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_abc', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1']                           = { val: () => ({ createdBy: 'creator1', title: 'Test', date: '2025-01-01' }), exists: () => true };
+  mockOnceMap['guestProfiles/ev1/_uid_map/guest_abc'] = { val: () => 'gid1', exists: () => true };
+  mockOnceMap['guestProfiles/ev1/gid1']               = { val: () => ({ name: 'Hans Mueller', email: 'hans@example.com' }), exists: () => true };
+  mockOnceMap['events/ev1/rsvps']                     = { val: () => null, exists: () => false };
+  mockOnceMap['emailNotified/ev1/rsvp_confirmed/rsvp_new_key'] = { val: () => null, exists: () => false };
+  mockOnceMap['inviteTokens/ev1']                     = { val: () => 'tok123', exists: () => true };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'dabei' }));
+  expect(r.statusCode).toBe(200);
+  const arg = mockRootUpdate.mock.calls[0][0];
+  const rsvpEntry = Object.values(arg).find(v => v && v.userId === 'guest_abc');
+  expect(rsvpEntry.name).toBe('Hans Mueller');
+});
+
+// ── ER10: guest without profile → 400 (server-side enforcement) ───────────
+
+test('ER10 guest without _uid_map → 400 profile required', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_abc', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1']                           = { val: () => ({ createdBy: 'creator1', title: 'Test' }), exists: () => true };
+  mockOnceMap['guestProfiles/ev1/_uid_map/guest_abc'] = { val: () => null, exists: () => false };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'nein' }));
+  expect(r.statusCode).toBe(400);
+  expect(JSON.parse(r.body).error).toMatch(/profile required/i);
+});
+
+// ── ER12: guest with incomplete profile → 400 ─────────────────────────────
+
+test('ER12 guest with profile missing email → 400 profile incomplete', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_abc', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1']                           = { val: () => ({ createdBy: 'creator1', title: 'Test' }), exists: () => true };
+  mockOnceMap['guestProfiles/ev1/_uid_map/guest_abc'] = { val: () => 'gid1', exists: () => true };
+  mockOnceMap['guestProfiles/ev1/gid1']               = { val: () => ({ name: 'Hans', email: '' }), exists: () => true };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'dabei' }));
+  expect(r.statusCode).toBe(400);
+  expect(JSON.parse(r.body).error).toMatch(/incomplete/i);
+});
+
+// ── ER11: dabei + guest email → emailNotified path written ────────────────
+
+test('ER11 guest dabei with email → emailNotified set for idempotency', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_abc', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1']                           = { val: () => ({ createdBy: 'creator1', title: 'Test', date: '2025-01-01' }), exists: () => true };
+  mockOnceMap['guestProfiles/ev1/_uid_map/guest_abc'] = { val: () => 'gid1', exists: () => true };
+  mockOnceMap['guestProfiles/ev1/gid1']               = { val: () => ({ name: 'Hans', email: 'hans@example.com' }), exists: () => true };
+  mockOnceMap['events/ev1/rsvps']                     = { val: () => null, exists: () => false };
+  mockOnceMap['emailNotified/ev1/rsvp_confirmed/rsvp_new_key'] = { val: () => null, exists: () => false };
+  mockOnceMap['inviteTokens/ev1']                     = { val: () => 'tok123', exists: () => true };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'dabei' }));
+  expect(r.statusCode).toBe(200);
+  expect(mockSet).toHaveBeenCalledWith(true);
 });

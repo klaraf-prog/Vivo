@@ -85,19 +85,10 @@ exports.handler = async (event) => {
       }
       updates[`userEvents/${key}/${eventId}`] = 'dabei';
     } else if (val && val.name) {
-      // Guest voter — key has 'g_' prefix, value is {name, ts}; never a Firebase UID
-      const isFirebaseUid = !key.startsWith('g_');
-      const existingKey   = isFirebaseUid ? rsvpPushKey[key] : null;
-      if (existingKey) {
-        updates[`events/${eventId}/rsvps/${existingKey}/status`] = 'dabei';
-      } else {
-        const newKey = db.ref(`events/${eventId}/rsvps`).push().key;
-        const entry  = { name: val.name, status: 'dabei', ts: now };
-        if (isFirebaseUid) entry.userId = key;
-        updates[`events/${eventId}/rsvps/${newKey}`] = entry;
-        if (isFirebaseUid) rsvpPushKey[key] = newKey;
-      }
-      if (isFirebaseUid) updates[`userEvents/${key}/${eventId}`] = 'dabei';
+      // Guest voter — key has 'g_' prefix, value is {name, ts}.
+      // Guests are NOT auto-promoted to RSVP entries: a vote expresses availability,
+      // not confirmed attendance. Guests receive a confirmation email with a CTA to
+      // explicitly RSVP. Auto-promoting would create a duplicate when they RSVP later.
     }
   }
 
@@ -217,7 +208,18 @@ async function _sendConfirmationEmails({ db, ev, eventId, uid, winVotes, date, t
 
   if (toSend.length === 0) return;
 
-  await Promise.all(toSend.map(async ({ voterKey, to, name, url, googleCalUrl: gCalUrl, icsUrl }) => {
+  // Deduplicate by email address — if the same address appears as both an auth-user vote
+  // and a guest vote (same person voted twice under different identities), keep only one
+  // entry. Prefer the guest entry since it carries a personalised event URL and ICS link.
+  const seenEmails = new Map();
+  for (const entry of toSend) {
+    const lc = entry.to.toLowerCase();
+    const existing = seenEmails.get(lc);
+    if (!existing || entry.icsUrl) seenEmails.set(lc, entry);
+  }
+  const dedupedToSend = Array.from(seenEmails.values());
+
+  await Promise.all(dedupedToSend.map(async ({ voterKey, to, name, url, googleCalUrl: gCalUrl, icsUrl }) => {
     const result = await sendPollConfirmedEmail({
       to,
       name:           name || 'Gast',
