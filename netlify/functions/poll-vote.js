@@ -101,8 +101,8 @@ exports.handler = async (event) => {
         const notifiedSnap = await notifiedRef.once('value');
         if (!notifiedSnap.exists()) {
           await notifiedRef.set(now);
-          const baseUrl  = process.env.APP_BASE_URL || 'https://somedayy.netlify.app';
-          const eventUrl = `${baseUrl}/?e=${eventId}&t=${inviteToken}`;
+          const appOrigin = process.env.APP_ORIGIN || 'https://someday.app';
+          const eventUrl  = `${appOrigin}/?e=${encodeURIComponent(eventId)}&t=${encodeURIComponent(inviteToken)}`;
           try {
             const { sendPollVoteConfirmedEmail } = require('./_email');
             sendPollVoteConfirmedEmail({
