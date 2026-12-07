@@ -196,7 +196,7 @@ async function sendPollConfirmedEmail({ to, name, eventTitle, date, time, locati
   // explicitly listed addresses. Set to 'BLOCK_ALL' to suppress all sends.
   // This env var must NEVER be set in the Production deploy context.
   const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist !== undefined) {
+  if (allowlist) {
     const permitted = allowlist === 'BLOCK_ALL'
       ? []
       : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -280,7 +280,7 @@ function _buildEventCancelledHtml({ name, eventTitle, dateLabel }) {
 
 async function sendEventCancelledEmail({ to, name, eventTitle, date, time, idempotencyKey }) {
   const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist !== undefined) {
+  if (allowlist) {
     const permitted = allowlist === 'BLOCK_ALL'
       ? []
       : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -394,7 +394,7 @@ function _buildDateChangedHtml({ name, eventTitle, oldDateLabel, newDateLabel, l
 async function sendDateChangedEmail({ to, name, eventTitle, oldDate, oldTime, newDate, newTime,
                                       location, eventUrl, idempotencyKey }) {
   const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist !== undefined) {
+  if (allowlist) {
     const permitted = allowlist === 'BLOCK_ALL'
       ? []
       : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -485,7 +485,7 @@ function _buildPollVoteConfirmedHtml({ name, eventTitle, eventUrl }) {
 
 async function sendPollVoteConfirmedEmail({ to, name, eventTitle, eventUrl, idempotencyKey }) {
   const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
-  if (allowlist !== undefined) {
+  if (allowlist) {
     const permitted = allowlist === 'BLOCK_ALL'
       ? []
       : allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
