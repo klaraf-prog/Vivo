@@ -83,18 +83,18 @@ exports.handler = async (event) => {
     });
   }
 
-  // Write poll sub-tree when poll options are provided
+  // Embed poll sub-tree inside newEvent to avoid ancestor/descendant path conflict
+  // (same pattern as the creator RSVP above — Firebase multi-path update rejects overlapping paths)
   if (pollOptions && pollOptions.length >= 2) {
     const options = {};
     pollOptions.forEach((opt, i) => {
-      options[`opt_${now}_${i}`] = { date: opt.date, time: opt.time || null };
+      const entry = { date: opt.date };
+      if (opt.time) entry.time = opt.time;
+      options[`opt_${now}_${i}`] = entry;
     });
-    updates[`events/${eventId}/poll`] = { active: true, options, confirmedOption: null };
-    // Ensure date/time are null for poll events
-    if (updates[`events/${eventId}`]) {
-      updates[`events/${eventId}`].date = null;
-      updates[`events/${eventId}`].time = null;
-    }
+    newEvent.poll = { active: true, options, confirmedOption: null };
+    // date/time are already absent from newEvent: ALLOWED_FIELDS skips null body values,
+    // and the frontend sends date:null, time:null for polls.
   }
 
   await db.ref().update(updates);
