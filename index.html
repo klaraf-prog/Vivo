@@ -540,6 +540,11 @@ function _initFirebaseAuth() {
       if (user) {
         try {
           let token = await user.getIdToken();
+          // Restore _isGuestSession for custom-token guests after page reload
+          try {
+            const _jwtClaims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            if (_jwtClaims.grantedEvent) _isGuestSession = true;
+          } catch {}
           let res = await fetch('/.netlify/functions/user-data', {
             headers: { 'Authorization': `Bearer ${token}` },
           });
@@ -1443,8 +1448,8 @@ function buildPollSection(ev) {
         <p class="small" style="margin:0 0 6px;font-weight:600;color:#183b28">Deine Antwort:</p>
         <div class="toggle">
           ${['dabei', 'vielleicht', 'nein'].map(s => {
-            const isGuest = !_currentUser || _currentUser.isAnonymous;
-            const guestArg = isGuest ? `,localStorage.getItem('vivo_poll_anon_name')||'Gast'` : '';
+            const isGuest = !_currentUser || _currentUser.isAnonymous || _isGuestSession;
+            const guestArg = isGuest ? `,localStorage.getItem('vivo_poll_anon_name')||''` : '';
             return `<button class="${myRsvpStatus === s ? 'on' : ''}"
               onclick="_rsvpGuest('${esc(ev.id)}','${s}'${guestArg})">${
               { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' }[s]
@@ -1491,9 +1496,10 @@ function buildPollSection(ev) {
   const myVotes = new Set();
   options.forEach(([optId, o]) => { if (o.votes && o.votes[voterKey]) myVotes.add(optId); });
 
-  const anonName  = !_currentUser ? (localStorage.getItem('vivo_poll_anon_name') || '') : '';
-  const anonEmail = !_currentUser ? (localStorage.getItem('vivo_guest_email') || '') : '';
-  const anonHeader = !_currentUser ? `
+  const showGuestForm = !_currentUser || _currentUser.isAnonymous || _isGuestSession;
+  const anonName  = showGuestForm ? (localStorage.getItem('vivo_poll_anon_name') || '') : '';
+  const anonEmail = showGuestForm ? (localStorage.getItem('vivo_guest_email') || '') : '';
+  const anonHeader = showGuestForm ? `
     <div style="background:#fff;border-radius:12px;border:1px solid var(--line);padding:16px;margin-bottom:12px">
       <p class="small" style="margin:0 0 8px;font-weight:500">${_t('poll_vote_as')}</p>
       <input type="text" id="poll-anon-inp" value="${esc(anonName)}"
@@ -2722,7 +2728,9 @@ function _authEventPage() {
   const isGuest  = !authEv;
   const myUid    = _currentUser ? _currentUser.uid : null;
   const isCreator = !isGuest && myUid && ev.createdBy === myUid;
-  const myStatus = isGuest ? null : ((_userData.userEvents || {})[id]);
+  const myStatus = isGuest
+    ? (localStorage.getItem('vivo_rsvp_guest_' + id) || null)
+    : ((_userData.userEvents || {})[id]);
   let spaceName = 'Personal';
   if (_userData.spaceEvents && _userData.spaces) {
     for (const [sId, evts] of Object.entries(_userData.spaceEvents)) {
@@ -2754,15 +2762,30 @@ function _authEventPage() {
   const cancelBtn = isCreator && !ev.cancelled
     ? `<button class="chip" style="background:#fce8e8;color:#c0392b;border:1px solid #f5c6c6;margin-top:16px" onclick="_cancelEvent('${id}')">✕ Termin absagen</button>`
     : '';
+  const storedGuestName = isGuest ? (localStorage.getItem('vivo_poll_anon_name') || '') : '';
+  const storedGuestEmail = isGuest ? (localStorage.getItem('vivo_guest_email') || '') : '';
+  const guestIdentityForm = isGuest ? `
+    <div style="background:#fff;border-radius:12px;border:1px solid var(--line);padding:16px;margin-bottom:12px">
+      <p class="small" style="margin:0 0 8px;font-weight:500">Dein Name für die Teilnehmerliste:</p>
+      <input type="text" id="guest-name-rsvp" value="${esc(storedGuestName)}"
+        placeholder="Dein Name, z.B. Max Mustermann"
+        oninput="localStorage.setItem('vivo_poll_anon_name',this.value)"
+        class="field" style="margin-bottom:8px">
+      <input type="email" id="guest-email-rsvp" value="${esc(storedGuestEmail)}"
+        placeholder="E-Mail (für Terminbenachrichtigung)"
+        oninput="localStorage.setItem('vivo_guest_email',this.value)"
+        class="field" style="margin-bottom:4px">
+      <p class="small" style="margin:0;color:var(--muted);font-size:11px">Deine E-Mail wird ausschließlich für Benachrichtigungen zu diesem Event verwendet.</p>
+    </div>` : '';
   const rsvpSection = ev.cancelled ? '' : (hasPoll ? buildPollSection(evWithId) : `
     <h2 class="section">RSVP</h2>
-    ${isGuest ? `<p class="small" style="margin:0 0 8px;color:var(--muted)">Du nimmst als Gast teil. Dein Name aus der Abstimmung wird verwendet.</p>` : ''}
+    ${guestIdentityForm}
     <div class="toggle">
       ${['dabei', 'vielleicht', 'nein'].map(s => {
-        const guestArg = isGuest
-          ? `,localStorage.getItem('vivo_poll_anon_name')||'Gast'`
-          : '';
-        return `<button class="${myStatus === s ? 'on' : ''}" onclick="_rsvp('${id}','${s}'${guestArg})">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
+        const onclick = isGuest
+          ? `_rsvpCheckGuestIdentity('${id}','${s}')`
+          : `_rsvp('${id}','${s}')`;
+        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${onclick}">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
       }).join('')}
     </div>`);
   return `<div class="content">
@@ -2835,10 +2858,46 @@ function _shareEventWhatsApp(eventId) {
   document.body.removeChild(link);
 }
 
-// RSVP for guests after poll is confirmed.
-// Optimistically updates local state so the button highlights immediately.
-// Also calls event-rsvp for Firebase-authenticated guests (custom token with grantedEvent claim).
+// RSVP for guests after poll is confirmed (Flow A).
+// Validates that a name is set before submitting, then optimistically updates local state
+// and persists via event-rsvp for Firebase-authenticated guests.
 async function _rsvpGuest(eventId, fbStatus, guestName) {
+  // For guest sessions: validate name before submitting
+  if (!_currentUser || _currentUser.isAnonymous || _isGuestSession) {
+    const nameInp = document.getElementById('poll-anon-inp');
+    const resolvedName = (nameInp ? nameInp.value.trim() : '') || guestName || '';
+    if (!resolvedName) {
+      if (nameInp) {
+        nameInp.focus();
+        nameInp.style.borderColor = '#e74c3c';
+        setTimeout(() => { nameInp.style.borderColor = ''; }, 2500);
+      }
+      _showToast('Bitte gib zuerst deinen Namen ein');
+      return;
+    }
+    guestName = resolvedName;
+    localStorage.setItem('vivo_poll_anon_name', guestName);
+    // Fire-and-forget: save guest profile for email notifications
+    if (_currentUser && _isGuestSession) {
+      const emailInp = document.getElementById('poll-email-inp');
+      const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
+      if (email) {
+        localStorage.setItem('vivo_guest_email', email);
+        (async () => {
+          try {
+            const idToken = await _currentUser.getIdToken();
+            const guestId = getGuestId(eventId);
+            const guestSecret = getGuestSecret(eventId);
+            await fetch('/.netlify/functions/guest-profile', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+              body: JSON.stringify({ eventId, guestId, name: guestName, email, guestSecret }),
+            });
+          } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
+        })();
+      }
+    }
+  }
   // Optimistic local update
   try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
   if (_guestEventData && _guestEventData.id === eventId) {
@@ -2859,6 +2918,46 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       });
     } catch (e) { console.warn('[someday] guest RSVP error:', e.message); }
   }
+}
+
+// RSVP for guests on events with a fixed date (no poll — Flow B).
+// Validates name before submitting, saves guest profile fire-and-forget, then calls _rsvp().
+async function _rsvpCheckGuestIdentity(eventId, status) {
+  const nameInp = document.getElementById('guest-name-rsvp');
+  const name = (nameInp ? nameInp.value.trim() : '') || localStorage.getItem('vivo_poll_anon_name') || '';
+  if (!name) {
+    if (nameInp) {
+      nameInp.focus();
+      nameInp.style.borderColor = '#e74c3c';
+      setTimeout(() => { nameInp.style.borderColor = ''; }, 2500);
+    }
+    _showToast('Bitte gib zuerst deinen Namen ein');
+    return;
+  }
+  localStorage.setItem('vivo_poll_anon_name', name);
+  try { localStorage.setItem('vivo_rsvp_guest_' + eventId, status); } catch {}
+  render();
+  // Fire-and-forget: save guest profile for email notifications
+  if (_currentUser && _isGuestSession) {
+    const emailInp = document.getElementById('guest-email-rsvp');
+    const email = (emailInp ? emailInp.value.trim() : '') || localStorage.getItem('vivo_guest_email') || '';
+    if (email) {
+      localStorage.setItem('vivo_guest_email', email);
+      (async () => {
+        try {
+          const idToken = await _currentUser.getIdToken();
+          const guestId = getGuestId(eventId);
+          const guestSecret = getGuestSecret(eventId);
+          await fetch('/.netlify/functions/guest-profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+            body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
+          });
+        } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
+      })();
+    }
+  }
+  await _rsvp(eventId, status, name);
 }
 
 // Realtime updates for guests: poll every 30 s while guest event view is open.

@@ -53,7 +53,8 @@ exports.handler = async (event) => {
 
   const profile   = (await db.ref(`users/${uid}`).once('value')).val() || {};
   const guestName = typeof body.guestName === 'string' ? body.guestName.trim().slice(0, 100) : '';
-  const name      = profile.displayName || guestName || decoded.email || uid;
+  // For custom-token guests guestName takes priority (they have no RTDB profile)
+  const name      = (decoded.grantedEvent ? guestName : null) || profile.displayName || guestName || decoded.email || uid;
 
   // Find existing RSVP key for this user, or create new
   const rsvpsSnap = await db.ref(`events/${eventId}/rsvps`).once('value');

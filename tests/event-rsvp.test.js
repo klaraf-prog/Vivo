@@ -181,3 +181,48 @@ test('ER8 successful RSVP writes userEvents and rsvps paths', async () => {
   expect(arg).toHaveProperty('userEvents/creator1/ev1', 'dabei');
   expect(Object.keys(arg).some(p => p.startsWith('events/ev1/rsvps/'))).toBe(true);
 });
+
+// ── ER9: custom-token guest RSVP with guestName ───────────────────────────────
+
+test('ER9 custom-token guest (grantedEvent claim) with guestName → 200, name used', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_uid1', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1'] = { val: () => ({ createdBy: 'creator1', title: 'Test' }), exists: () => true };
+  mockOnceMap['users/guest_uid1'] = { val: () => null, exists: () => false };
+  mockOnceMap['events/ev1/rsvps'] = { val: () => null, exists: () => false };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'dabei', guestName: 'Max Mustermann' }));
+  expect(r.statusCode).toBe(200);
+  expect(JSON.parse(r.body).ok).toBe(true);
+
+  expect(mockRootUpdate).toHaveBeenCalledTimes(1);
+  const arg = mockRootUpdate.mock.calls[0][0];
+  const rsvpPath = Object.keys(arg).find(p => p.startsWith('events/ev1/rsvps/'));
+  expect(rsvpPath).toBeTruthy();
+  expect(arg[rsvpPath].name).toBe('Max Mustermann');
+});
+
+// ── ER10: custom-token guest second RSVP reuses existing key (no duplicate) ───
+
+test('ER10 custom-token guest RSVP update reuses existing key → no duplicate entry', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'guest_uid1', grantedEvent: 'ev1' });
+  mockOnceMap['events/ev1'] = { val: () => ({ createdBy: 'creator1', title: 'Test' }), exists: () => true };
+  mockOnceMap['users/guest_uid1'] = { val: () => null, exists: () => false };
+  // Simulate existing RSVP from a previous call
+  mockOnceMap['events/ev1/rsvps'] = {
+    val: () => ({ existing_key: { userId: 'guest_uid1', name: 'Max Mustermann', status: 'dabei' } }),
+    exists: () => true,
+  };
+
+  const { handler } = load();
+  const r = await handler(makeEvent({ eventId: 'ev1', status: 'nein', guestName: 'Max Mustermann' }));
+  expect(r.statusCode).toBe(200);
+
+  expect(mockRootUpdate).toHaveBeenCalledTimes(1);
+  const arg = mockRootUpdate.mock.calls[0][0];
+  // Must reuse the existing key, not create a new one
+  expect(arg).toHaveProperty('events/ev1/rsvps/existing_key');
+  expect(arg['events/ev1/rsvps/existing_key'].status).toBe('nein');
+  // Must NOT have created a second rsvp entry
+  expect(Object.keys(arg).filter(p => p.startsWith('events/ev1/rsvps/')).length).toBe(1);
+});
