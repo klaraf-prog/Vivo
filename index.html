@@ -2987,6 +2987,7 @@ async function _submitGpm() {
     const pendingPollVote = _gpm.pendingPollVote;
     _gpm = null;
     render();
+    _showToast('Du wirst per E-Mail benachrichtigt.');
     if (pendingPollVote) {
       _executePollVoteAsGuest(pendingPollVote.eventId, pendingPollVote.optionId, name);
     } else {
