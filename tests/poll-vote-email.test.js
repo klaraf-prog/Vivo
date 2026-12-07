@@ -66,14 +66,14 @@ const BASE_EVENT = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  process.env.APP_ORIGIN = 'https://staging--somedayy.netlify.app';
-  process.env.CONTEXT    = 'production'; // bypass staging guard
+  process.env.APP_ORIGIN    = 'https://staging--somedayy.netlify.app';
+  process.env.APP_ENV       = 'production'; // bypass staging guard (correct var)
   process.env.BREVO_API_KEY = 'test-key';
 });
 
 afterEach(() => {
   delete process.env.APP_ORIGIN;
-  delete process.env.CONTEXT;
+  delete process.env.APP_ENV;
   delete process.env.BREVO_API_KEY;
 });
 

@@ -183,33 +183,39 @@ async function _callBrevoApi({ apiKey, fromAddr, to, subject, html, idempotencyK
 }
 
 // ── Staging guard ─────────────────────────────────────────────────────────────
-// Fail-closed outside production: in any non-production Netlify deploy context,
-// emails are blocked unless the recipient is explicitly listed in EMAIL_STAGING_ALLOWLIST.
-// Set EMAIL_STAGING_ALLOWLIST to 'BLOCK_ALL' to suppress all sends, or to a
-// comma-separated list of permitted addresses.
-// CONTEXT is a Netlify-injected env var: 'production' | 'deploy-preview' |
-// 'branch-deploy' | 'dev' | undefined (local dev has no Netlify CONTEXT).
+// Fail-closed by default: emails are blocked in every environment unless the
+// deployment is explicitly declared as production via APP_ENV=production.
+//
+// APP_ENV must be set manually in the Netlify dashboard:
+//   Deploy context "Production"      → APP_ENV = production
+//   Deploy context "Branch deploys"  → APP_ENV = staging  (or leave unset)
+//   Deploy context "Deploy Previews" → leave unset
+//
+// NOTE: Do NOT use the Netlify-injected CONTEXT variable here. CONTEXT is a
+// build-time variable only and is NOT available inside Netlify Function runtime
+// (process.env.CONTEXT === undefined at function invocation time). Using it
+// would make the guard permanently active in every context, including production.
 function _isStagingGuardActive() {
-  return process.env.CONTEXT !== 'production';
+  return process.env.APP_ENV !== 'production';
 }
 
 function _checkStagingGuard(to) {
-  if (!_isStagingGuardActive()) return null; // production: no guard
+  if (!_isStagingGuardActive()) return null; // APP_ENV=production: no guard
   const allowlist = process.env.EMAIL_STAGING_ALLOWLIST;
   if (!allowlist) {
-    console.warn(`[email] non-production: send to <${to}> blocked — EMAIL_STAGING_ALLOWLIST not set (fail-closed)`);
+    console.warn(`[email] APP_ENV=${process.env.APP_ENV || 'unset'}: send to <${to}> blocked — EMAIL_STAGING_ALLOWLIST not set (fail-closed)`);
     return { skipped: true, stagingBlocked: true };
   }
   if (allowlist === 'BLOCK_ALL') {
-    console.warn(`[email] non-production: send to <${to}> blocked — BLOCK_ALL`);
+    console.warn(`[email] APP_ENV=${process.env.APP_ENV || 'unset'}: send to <${to}> blocked — BLOCK_ALL`);
     return { skipped: true, stagingBlocked: true };
   }
   const permitted = allowlist.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
   if (!permitted.includes(to.toLowerCase())) {
-    console.warn(`[email] non-production: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
+    console.warn(`[email] APP_ENV=${process.env.APP_ENV || 'unset'}: send to <${to}> blocked — not in EMAIL_STAGING_ALLOWLIST`);
     return { skipped: true, stagingBlocked: true };
   }
-  console.log(`[email] non-production: send to <${to}> permitted by allowlist`);
+  console.log(`[email] APP_ENV=${process.env.APP_ENV || 'unset'}: send to <${to}> permitted by allowlist`);
   return null;
 }
 
