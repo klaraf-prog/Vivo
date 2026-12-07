@@ -1,0 +1,182 @@
+# Someday — Development & Release Guidelines
+
+This file governs every AI-assisted development session on this repository.
+All rules below are binding and must be followed without exception.
+
+---
+
+## Branches
+
+| Branch    | Purpose                                        | Deploy target                        |
+|-----------|------------------------------------------------|--------------------------------------|
+| `staging` | **Default for all development work**           | `staging--somedayy.netlify.app`      |
+| `main`    | Production — receives only approved releases   | `somedayy.netlify.app` (production)  |
+
+**Working branch for Claude Code sessions:** `claude/vivo-social-app-U8QOY`
+Changes are developed on the working branch, then merged to `staging`.
+
+---
+
+## Session Start Checklist
+
+Before any coding work begins in a new session:
+
+1. Run `git status` to confirm the current branch and that the tree is clean.
+2. Run `git fetch origin && git log --oneline origin/staging..HEAD` to see any
+   un-pushed local commits.
+3. Confirm the branch matches the task (staging for all dev work).
+4. Never start coding on `main` by mistake.
+
+---
+
+## Development Workflow
+
+1. **All development happens on `staging`** (or on the designated working branch
+   that targets `staging`). This includes features, bugfixes, refactorings,
+   test additions, and documentation updates.
+2. After implementing a change, commit and push to `origin/staging` so Netlify
+   auto-deploys the staging environment.
+3. Run the automated test suite (`npm test`) before pushing. All existing tests
+   must continue to pass.
+4. After every non-trivial change, provide a **manual test plan** that covers:
+   - The golden path for the changed feature.
+   - Edge cases and error paths.
+   - Regression checks for neighbouring flows.
+5. Never commit to `main` directly.
+6. Never merge `staging` → `main` without an explicit release approval from the
+   project owner.
+
+---
+
+## Release Process (staging → main)
+
+A production release requires the following steps in order:
+
+1. **Summary** — List all changes on `staging` since the last release, with
+   commit hashes and a brief description of each change.
+2. **Test results** — Report the full test run outcome (suite count, pass/fail).
+3. **Explicit owner approval** — Do not proceed without a written "go ahead"
+   or equivalent from the project owner in that session.
+4. **Merge** — Merge `staging` into `main` (fast-forward or merge commit).
+5. **Push** — Push `main` to `origin/main` to trigger the production deploy.
+6. **Production smoke test** — After the deploy completes, verify at minimum:
+   - The app loads at the production URL.
+   - The last released feature works end-to-end.
+   - No new errors appear in the Netlify function logs.
+
+---
+
+## Production Hotfixes
+
+A hotfix directly on `main` is permitted **only** when:
+- The bug is actively breaking production for real users.
+- There is explicit written approval from the project owner in the session.
+
+After merging a hotfix to `main`, it **must** be integrated into `staging`
+immediately (cherry-pick or merge) before any other work continues, so the
+branches do not diverge.
+
+---
+
+## Firebase Projects — Strict Separation
+
+| Environment | Firebase project         | Netlify context          |
+|-------------|--------------------------|--------------------------|
+| Staging     | `someday-testumgebung`   | branch-deploy / staging  |
+| Production  | `someday-3edba`          | production               |
+
+- Never use production Firebase credentials in staging code or tests.
+- Never write to the production Realtime Database outside of a production deploy.
+- `studioAdminUsers/` must NOT be migrated or touched during any automated task.
+
+---
+
+## Email Guard (Fail-Closed)
+
+Outside of a Netlify production context (`CONTEXT !== 'production'`), all
+outbound emails are **blocked by default**. To permit sends in staging or
+deploy-preview environments, set:
+
+```
+EMAIL_STAGING_ALLOWLIST=address1@example.com,address2@example.com
+```
+
+Set to `BLOCK_ALL` to suppress every send in that context.
+Leave `EMAIL_STAGING_ALLOWLIST` unset in the Production environment — the guard
+is completely disabled there (`CONTEXT=production`).
+
+Never set `EMAIL_STAGING_ALLOWLIST` in the production Netlify deploy context.
+Never set `BREVO_API_KEY` or any other secret in repository code or test files.
+
+---
+
+## Secrets Policy
+
+- No API keys, tokens, passwords, Firebase service-account credentials, or other
+  secrets may be committed to the repository in any file, including test files,
+  CLAUDE.md, or comments.
+- Secrets are managed exclusively through the Netlify dashboard environment
+  variables and the Firebase console.
+- If a secret appears in a diff, stop immediately and ask the project owner how
+  to proceed before pushing.
+
+---
+
+## Security Rules
+
+- Firebase Security Rules for `guestProfiles/` and `guestSecrets/` must not be
+  loosened, even temporarily, to make tests pass.
+- Security rules are deployed to production only after explicit sign-off from the
+  project owner.
+- Never disable or bypass security checks with `--no-verify` or equivalent flags.
+
+---
+
+## Database Safety
+
+- Never perform destructive database operations (deletes, schema changes, bulk
+  overwrites) on production data without explicit written approval.
+- Test data must use a recognisable prefix (e.g. `_e2e_<timestamp>_`) and be
+  cleaned up after test runs.
+- Production and staging databases are never mixed.
+
+---
+
+## What Requires Explicit Owner Approval
+
+The following actions require explicit written approval in the current session
+before they are taken. A previous approval does not carry over to a new session.
+
+| Action                                        | Reason                              |
+|-----------------------------------------------|-------------------------------------|
+| Merge `staging` → `main`                      | Production release                  |
+| Push to `main`                                | Production deploy                   |
+| Hotfix directly on `main`                     | Bypasses staging validation         |
+| Deploy Firebase Security Rules to production  | Affects live data access            |
+| Destructive database operations on production | Irreversible                        |
+| Any change to production Netlify env vars     | Affects live environment            |
+
+---
+
+## Automated Tests
+
+- Run `npm test` before every push to `staging`.
+- All pre-existing tests must remain green. A failing test is a release blocker.
+- New features and bugfixes must include regression tests.
+- Tests must not make real network calls or write to Firebase (mock everything).
+- Do not label a feature "end-to-end tested" if only unit/mock tests were run.
+
+---
+
+## Commit Message Format
+
+```
+<type>: <short summary>
+
+<optional body — what changed and why>
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_<id>
+```
+
+Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `release`.
