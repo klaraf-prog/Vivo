@@ -2894,12 +2894,21 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
           const idToken = await _currentUser.getIdToken();
           const guestId = getGuestId(eventId);
           const guestSecret = getGuestSecret(eventId);
-          await fetch('/.netlify/functions/guest-profile', {
+          const profileRes = await fetch('/.netlify/functions/guest-profile', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
             body: JSON.stringify({ eventId, guestId, name: guestName, email, guestSecret }),
           });
-        } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
+          if (!profileRes.ok) {
+            const errBody = await profileRes.json().catch(() => ({}));
+            console.warn('[someday] guest-profile failed:', profileRes.status, errBody.error || '');
+            if (profileRes.status === 400) {
+              // Invalid email — remove so the user is not stuck with a bad stored value
+              try { localStorage.removeItem('vivo_guest_email'); } catch {}
+              if (emailInp) emailInp.value = '';
+            }
+          }
+        } catch (e) { console.warn('[someday] guest profile network error:', e.message); }
       }
     }
   }
@@ -2956,12 +2965,21 @@ async function _rsvpCheckGuestIdentity(eventId, status) {
         const idToken = await _currentUser.getIdToken();
         const guestId = getGuestId(eventId);
         const guestSecret = getGuestSecret(eventId);
-        await fetch('/.netlify/functions/guest-profile', {
+        const profileRes = await fetch('/.netlify/functions/guest-profile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
           body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
         });
-      } catch (e) { console.warn('[someday] guest profile save error:', e.message); }
+        if (!profileRes.ok) {
+          const errBody = await profileRes.json().catch(() => ({}));
+          console.warn('[someday] guest-profile failed:', profileRes.status, errBody.error || '');
+          if (profileRes.status === 400) {
+            // Invalid email — remove so the user is not stuck with a bad stored value
+            try { localStorage.removeItem('vivo_guest_email'); } catch {}
+            if (emailInp) emailInp.value = '';
+          }
+        }
+      } catch (e) { console.warn('[someday] guest profile network error:', e.message); }
     }
   }
   try { localStorage.setItem('vivo_rsvp_guest_' + eventId, status); } catch {}
