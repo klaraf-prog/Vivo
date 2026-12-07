@@ -1969,6 +1969,37 @@ function _authCalendar() {
       return quoteBlock + `<p style="color:#888;font-size:14px;text-align:center;padding:20px 0">Melde dich an, um deine Events zu sehen.</p>`;
     }
 
+    // Open date polls — events with an active poll and no confirmed date
+    let openPollsHtml = '';
+    if (_userData && _userData.events) {
+      const openPolls = Object.entries(_userData.events)
+        .filter(([id, ev]) => {
+          if (!ev || ev.cancelled || !ev.poll || !ev.poll.active) return false;
+          const userStatus = _userData.userEvents && _userData.userEvents[id];
+          return ev.createdBy === _currentUser.uid || !!userStatus;
+        })
+        .sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0));
+      if (openPolls.length) {
+        const pollCards = openPolls.map(([id, ev]) => {
+          const optCount = ev.poll.options ? Object.keys(ev.poll.options).length : 0;
+          const participantCount = new Set(
+            ev.poll.options
+              ? Object.values(ev.poll.options).flatMap(o => o.votes ? Object.keys(o.votes) : [])
+              : []
+          ).size;
+          const isCreator = ev.createdBy === _currentUser.uid;
+          return `<button onclick="openEvent('${esc(id)}')" style="display:flex;align-items:center;gap:10px;background:white;border:1px solid var(--line);border-left:3px solid #54d86b;border-radius:12px;padding:10px 12px;margin-bottom:7px;text-align:left;width:100%;color:var(--dark)">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc((ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Terminabstimmung'))}</div>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px">Termin noch offen · ${optCount} Option${optCount !== 1 ? 'en' : ''} · ${participantCount} Teilnehmer</div>
+            </div>
+            ${isCreator ? '<span style="font-size:10px;background:#e3f7e0;color:#1a6b34;border-radius:20px;padding:3px 8px;flex-shrink:0;font-weight:700">Erstellt</span>' : ''}
+          </button>`;
+        }).join('');
+        openPollsHtml = `<div style="margin-bottom:4px;font-size:10px;font-weight:800;letter-spacing:1px;color:#54d86b;text-transform:uppercase">Offene Terminabstimmungen</div>${pollCards}<div style="margin-bottom:14px"></div>`;
+      }
+    }
+
     const agendaHtml = dateGroups.length === 0
       ? `<p style="color:#888;font-size:14px;text-align:center;padding:16px 0">Keine bestätigten Events – schau mal in deine Einladungen!</p>`
       : dateGroups.map(d => {
@@ -1990,7 +2021,7 @@ function _authCalendar() {
           </div>`;
         }).join('');
 
-    return quoteBlock + agendaHtml;
+    return quoteBlock + openPollsHtml + agendaHtml;
   };
 
   // ── KALENDER (grid) ────────────────────────────────────────────
