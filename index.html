@@ -2822,9 +2822,8 @@ function _authEventPage() {
     : '';
   const _storedInvTok = (() => { try { return localStorage.getItem('vivo_invite_' + id); } catch { return null; } })();
   const gpSaved = isGuest && (() => { try { return !!localStorage.getItem('vivo_gp_saved_' + id); } catch { return false; } })();
-  const rsvpSection = ev.cancelled ? '' : (hasPoll
-    ? buildPollSection(evWithId)
-    : showChoicePanel ? `
+  const rsvpSection = ev.cancelled ? '' : (
+    showChoicePanel ? `
     <h2 class="section">RSVP</h2>
     <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
       <p class="sub" style="margin:0 0 14px;font-size:14px">Wie möchtest du teilnehmen?</p>
@@ -2833,7 +2832,9 @@ function _authEventPage() {
         <button class="btn secondary" style="width:100%" onclick="_invitePickLogin('${esc(id)}')">Anmelden</button>
         <button class="btn secondary" style="width:100%" onclick="_invitePickGuest('${esc(id)}')">Als Gast fortfahren →</button>
       </div>
-    </div>` : isGuest && !gpSaved ? `
+    </div>`
+    : hasPoll ? buildPollSection(evWithId)
+    : isGuest && !gpSaved ? `
     <h2 class="section">Deine Angaben</h2>
     <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
       <input id="guest-inline-name" class="field" type="text" placeholder="Dein Name" value="${esc(localStorage.getItem('vivo_poll_anon_name') || '')}" style="margin-bottom:8px">
