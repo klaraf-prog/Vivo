@@ -329,6 +329,7 @@ let _notifLoading   = false;
 let _notifReminderTriggered = false; // only trigger reminder check once per session
 let _notifFilter    = 'all';  // 'all' | 'pending' | 'unread'
 let _refreshedForEventId = null;  // guard: event ID we last triggered a refresh for
+const _rsvpInFlight = new Set(); // events with an in-flight RSVP request (double-click guard)
 
 async function _loadNotifications() {
   if (!_currentUser || _notifLoading) return;
@@ -1450,7 +1451,8 @@ function buildPollSection(ev) {
               ? `_triggerGuestRsvp('${esc(ev.id)}','${s}')`
               : `_rsvpGuest('${esc(ev.id)}','${s}')`;
             return `<button class="${myRsvpStatus === s ? 'on' : ''}"
-              onclick="${clickFn}">${
+              onclick="${clickFn}"
+              ${_rsvpInFlight.has(ev.id) ? 'disabled' : ''}>${
               { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' }[s]
             }</button>`;
           }).join('')}
@@ -1809,7 +1811,7 @@ function _homeTab() {
         const myRsvp = _userData && _userData.userEvents && _userData.userEvents[id];
         const rsvpLabel = _rsvpToLabel[myRsvp] || '';
         const rsvpBtns = ['dabei', 'vielleicht', 'nein'].map(s =>
-          `<button class="home-rsvp-btn ${myRsvp === s ? 'active' : ''}" onclick="_rsvp('${esc(id)}','${s}')">${_rsvpToLabel[s]}</button>`
+          `<button class="home-rsvp-btn ${myRsvp === s ? 'active' : ''}" onclick="_rsvp('${esc(id)}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${_rsvpToLabel[s]}</button>`
         ).join('');
         return `<div class="home-invite" onclick="openEvent('${esc(id)}')" style="cursor:pointer">
           <div class="eyebrow" style="font-size:10px">EINLADUNG</div>
@@ -2093,7 +2095,7 @@ function _authCalendar() {
           <div class="small">${esc(ev.date||'')} ${esc(ev.time||'')}${ev.location?' · '+esc(ev.location):''}</div>
         </div><div style="display:flex;gap:6px">
           ${['dabei','vielleicht','nein'].map(s =>
-            `<button class="chip" onclick="_rsvp('${id}','${s}')">${{dabei:'✓ Going',vielleicht:'Maybe',nein:'✗'}[s]}</button>`
+            `<button class="chip" onclick="_rsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{dabei:'✓ Going',vielleicht:'Maybe',nein:'✗'}[s]}</button>`
           ).join('')}
         </div></div></div>`).join('')}
     </div>` : '';
@@ -2284,9 +2286,12 @@ function _authCalendar() {
 }
 
 async function _rsvp(eventId, fbStatus, guestName) {
+  if (_rsvpInFlight.has(eventId)) return;
+  _rsvpInFlight.add(eventId);
+  const prevStatus = _userData && _userData.userEvents ? _userData.userEvents[eventId] : undefined;
   if (_userData && _userData.userEvents) _userData.userEvents[eventId] = fbStatus;
   render();
-  if (!_currentUser) return;
+  if (!_currentUser) { _rsvpInFlight.delete(eventId); return; }
   try {
     const token = await _currentUser.getIdToken();
     const body  = { eventId, status: fbStatus };
@@ -2296,8 +2301,20 @@ async function _rsvp(eventId, fbStatus, guestName) {
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
       body:   JSON.stringify(body),
     });
-    if (!res.ok) console.warn('[someday] RSVP failed:', await res.text());
-  } catch (e) { console.warn('[someday] RSVP error:', e.message); }
+    if (!res.ok) {
+      if (_userData && _userData.userEvents) _userData.userEvents[eventId] = prevStatus;
+      _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
+    } else if (!_isGuestSession) {
+      _refreshUserData().catch(() => {});
+    }
+  } catch (e) {
+    console.warn('[someday] RSVP error:', e.message);
+    if (_userData && _userData.userEvents) _userData.userEvents[eventId] = prevStatus;
+    _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
+  } finally {
+    _rsvpInFlight.delete(eventId);
+    render();
+  }
 }
 
 const _origCommitCustom = commitCustom;
@@ -2552,7 +2569,7 @@ function _authSpace() {
       </div></div>
       <div style="display:flex;gap:6px;margin-top:10px">
         ${['dabei','vielleicht','nein'].map(s =>
-          `<button class="chip ${myStatus===s?'on':''}" onclick="_rsvp('${id}','${s}')">${{dabei:'✓ Dabei',vielleicht:'Vielleicht',nein:'✗ Nein'}[s]}</button>`
+          `<button class="chip ${myStatus===s?'on':''}" onclick="_rsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{dabei:'✓ Dabei',vielleicht:'Vielleicht',nein:'✗ Nein'}[s]}</button>`
         ).join('')}
       </div>
     </div>`;
@@ -2842,7 +2859,7 @@ function _authEventPage() {
         const clickFn = isGuest
           ? `_triggerGuestRsvp('${id}','${s}')`
           : `_rsvp('${id}','${s}')`;
-        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
+        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
       }).join('')}
     </div>`);
   // Creator-only participant overview (no emails exposed)
@@ -2948,25 +2965,57 @@ function _shareEventWhatsApp(eventId) {
 // Optimistically updates local state so the button highlights immediately.
 // Also calls event-rsvp for Firebase-authenticated guests (custom token with grantedEvent claim).
 async function _rsvpGuest(eventId, fbStatus, guestName) {
-  // Optimistic local update
-  try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
-  if (_guestEventData && _guestEventData.id === eventId) {
-    if (!_guestEventData._guestRsvp) _guestEventData._guestRsvp = {};
-    _guestEventData._guestRsvp[eventId] = fbStatus;
-  }
-  render();
-  // If guest signed in with Firebase custom token, also persist via event-rsvp
-  if (_currentUser) {
-    try {
+  if (_rsvpInFlight.has(eventId)) return;
+  _rsvpInFlight.add(eventId);
+
+  const prevLocalStatus = (() => { try { return localStorage.getItem('vivo_rsvp_guest_' + eventId); } catch { return null; } })();
+  const prevGuestRsvp = _guestEventData && _guestEventData._guestRsvp ? _guestEventData._guestRsvp[eventId] : undefined;
+
+  try {
+    // Optimistic local update
+    try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
+    if (_guestEventData && _guestEventData.id === eventId) {
+      if (!_guestEventData._guestRsvp) _guestEventData._guestRsvp = {};
+      _guestEventData._guestRsvp[eventId] = fbStatus;
+    }
+    render();
+    // If guest signed in with Firebase custom token, also persist via event-rsvp
+    if (_currentUser) {
       const token = await _currentUser.getIdToken();
       const body  = { eventId, status: fbStatus };
       if (guestName) body.guestName = String(guestName).trim().slice(0, 100);
-      await fetch('/.netlify/functions/event-rsvp', {
+      const rsvpRes = await fetch('/.netlify/functions/event-rsvp', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body:   JSON.stringify(body),
       });
-    } catch (e) { console.warn('[someday] guest RSVP error:', e.message); }
+      if (rsvpRes.ok) {
+        const invTok = localStorage.getItem('vivo_invite_' + eventId);
+        if (invTok) _refreshGuestEventData(eventId, invTok).catch(() => {});
+      } else {
+        try {
+          if (prevLocalStatus !== null) localStorage.setItem('vivo_rsvp_guest_' + eventId, prevLocalStatus);
+          else localStorage.removeItem('vivo_rsvp_guest_' + eventId);
+        } catch {}
+        if (_guestEventData && _guestEventData.id === eventId && _guestEventData._guestRsvp) {
+          _guestEventData._guestRsvp[eventId] = prevGuestRsvp;
+        }
+        _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
+      }
+    }
+  } catch (e) {
+    console.warn('[someday] guest RSVP error:', e.message);
+    try {
+      if (prevLocalStatus !== null) localStorage.setItem('vivo_rsvp_guest_' + eventId, prevLocalStatus);
+      else localStorage.removeItem('vivo_rsvp_guest_' + eventId);
+    } catch {}
+    if (_guestEventData && _guestEventData.id === eventId && _guestEventData._guestRsvp) {
+      _guestEventData._guestRsvp[eventId] = prevGuestRsvp;
+    }
+    _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
+  } finally {
+    _rsvpInFlight.delete(eventId);
+    render();
   }
 }
 
@@ -3030,21 +3079,53 @@ async function _submitGpm() {
 }
 
 async function _executeGuestRsvp(eventId, fbStatus) {
-  try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
-  if (_guestEventData && _guestEventData.id === eventId) {
-    if (!_guestEventData._guestRsvp) _guestEventData._guestRsvp = {};
-    _guestEventData._guestRsvp[eventId] = fbStatus;
-  }
-  render();
-  if (_currentUser) {
-    try {
+  if (_rsvpInFlight.has(eventId)) return;
+  _rsvpInFlight.add(eventId);
+
+  const prevLocalStatus = (() => { try { return localStorage.getItem('vivo_rsvp_guest_' + eventId); } catch { return null; } })();
+  const prevGuestRsvp = _guestEventData && _guestEventData._guestRsvp ? _guestEventData._guestRsvp[eventId] : undefined;
+
+  try {
+    try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
+    if (_guestEventData && _guestEventData.id === eventId) {
+      if (!_guestEventData._guestRsvp) _guestEventData._guestRsvp = {};
+      _guestEventData._guestRsvp[eventId] = fbStatus;
+    }
+    render();
+    if (_currentUser) {
       const token = await _currentUser.getIdToken();
-      await fetch('/.netlify/functions/event-rsvp', {
+      const rsvpRes = await fetch('/.netlify/functions/event-rsvp', {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ eventId, status: fbStatus }),
       });
-    } catch (e) { console.warn('[someday] guest RSVP error:', e.message); }
+      if (rsvpRes.ok) {
+        const invTok = localStorage.getItem('vivo_invite_' + eventId);
+        if (invTok) _refreshGuestEventData(eventId, invTok).catch(() => {});
+      } else {
+        try {
+          if (prevLocalStatus !== null) localStorage.setItem('vivo_rsvp_guest_' + eventId, prevLocalStatus);
+          else localStorage.removeItem('vivo_rsvp_guest_' + eventId);
+        } catch {}
+        if (_guestEventData && _guestEventData.id === eventId && _guestEventData._guestRsvp) {
+          _guestEventData._guestRsvp[eventId] = prevGuestRsvp;
+        }
+        _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
+      }
+    }
+  } catch (e) {
+    console.warn('[someday] guest RSVP error:', e.message);
+    try {
+      if (prevLocalStatus !== null) localStorage.setItem('vivo_rsvp_guest_' + eventId, prevLocalStatus);
+      else localStorage.removeItem('vivo_rsvp_guest_' + eventId);
+    } catch {}
+    if (_guestEventData && _guestEventData.id === eventId && _guestEventData._guestRsvp) {
+      _guestEventData._guestRsvp[eventId] = prevGuestRsvp;
+    }
+    _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
+  } finally {
+    _rsvpInFlight.delete(eventId);
+    render();
   }
 }
 
