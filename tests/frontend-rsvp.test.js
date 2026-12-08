@@ -330,16 +330,19 @@ describe('Phase 2: invite choice panel (FR-P2)', () => {
     const code = `
       const isRealSession = !!(_currentUser && !_isGuestSession && !_currentUser.isAnonymous);
       const isGuest = _isGuestSession;
-      const showChoicePanel = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === '${eventId}');
-      ({ isRealSession, isGuest, showChoicePanel })
+      const hasInviteChoice = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === '${eventId}');
+      const showChoicePanel = hasInviteChoice && !(_inviteChoice && _inviteChoice.guestFormVisible);
+      const showGuestForm   = hasInviteChoice && !!(_inviteChoice && _inviteChoice.guestFormVisible);
+      ({ isRealSession, isGuest, hasInviteChoice, showChoicePanel, showGuestForm })
     `;
     return vm.runInContext(code, ctx);
   }
 
   test('FR-P2-1: showChoicePanel=true when _inviteChoice set and user not logged in', () => {
     const ctx = makeP2Context({ _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct' } });
-    const { showChoicePanel, isGuest } = evalLogic(ctx, 'ev1');
+    const { showChoicePanel, showGuestForm, isGuest } = evalLogic(ctx, 'ev1');
     expect(showChoicePanel).toBe(true);
+    expect(showGuestForm).toBe(false);
     expect(isGuest).toBe(false);
   });
 
@@ -349,14 +352,16 @@ describe('Phase 2: invite choice panel (FR-P2)', () => {
       _currentUser: { isAnonymous: false },
       _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct' },
     });
-    const { showChoicePanel } = evalLogic(ctx, 'ev1');
+    const { showChoicePanel, showGuestForm } = evalLogic(ctx, 'ev1');
     expect(showChoicePanel).toBe(false);
+    expect(showGuestForm).toBe(false);
   });
 
   test('FR-P2-3: showChoicePanel=false when _inviteChoice is null', () => {
     const ctx = makeP2Context({ _inviteChoice: null });
-    const { showChoicePanel } = evalLogic(ctx, 'ev1');
+    const { showChoicePanel, showGuestForm } = evalLogic(ctx, 'ev1');
     expect(showChoicePanel).toBe(false);
+    expect(showGuestForm).toBe(false);
   });
 
   test('FR-P2-4: isGuest=false for real logged-in user (not _isGuestSession)', () => {
@@ -376,5 +381,80 @@ describe('Phase 2: invite choice panel (FR-P2)', () => {
     });
     const { isGuest } = evalLogic(ctx, 'ev1');
     expect(isGuest).toBe(true);
+  });
+
+  test('FR-P2-6: showGuestForm=true and showChoicePanel=false when guestFormVisible=true', () => {
+    const ctx = makeP2Context({
+      _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct', guestFormVisible: true },
+    });
+    const { showChoicePanel, showGuestForm } = evalLogic(ctx, 'ev1');
+    expect(showChoicePanel).toBe(false);
+    expect(showGuestForm).toBe(true);
+  });
+
+  test('FR-P2-7: showChoicePanel=true after guestFormVisible reset to false', () => {
+    const ctx = makeP2Context({
+      _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct', guestFormVisible: false },
+    });
+    const { showChoicePanel, showGuestForm } = evalLogic(ctx, 'ev1');
+    expect(showChoicePanel).toBe(true);
+    expect(showGuestForm).toBe(false);
+  });
+});
+
+// ── Phase 2: _invitePickGuest and _inviteChangeParticipationType ─────────────
+
+describe('Phase 2: _invitePickGuest and _inviteChangeParticipationType (FR-P2B)', () => {
+  const PICK_GUEST_CODE  = extractFn(HTML, 'function _invitePickGuest(');
+  const CHANGE_TYPE_CODE = extractFn(HTML, 'function _inviteChangeParticipationType(');
+
+  function makeCtx(overrides = {}) {
+    const ctx = {
+      _inviteChoice: null,
+      _isGuestSession: false,
+      _fbAuth: null,
+      render: jest.fn(),
+      ...overrides,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(PICK_GUEST_CODE,  ctx);
+    vm.runInContext(CHANGE_TYPE_CODE, ctx);
+    return ctx;
+  }
+
+  test('FR-P2B-1: _invitePickGuest sets guestFormVisible=true without signing in', () => {
+    const ctx = makeCtx({
+      _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct' },
+      _fbAuth: { signInWithCustomToken: jest.fn() },
+    });
+    vm.runInContext(`_invitePickGuest('ev1')`, ctx);
+    expect(ctx._inviteChoice.guestFormVisible).toBe(true);
+    expect(ctx._inviteChoice.customToken).toBe('ct');
+    expect(ctx._fbAuth.signInWithCustomToken).not.toHaveBeenCalled();
+    expect(ctx.render).toHaveBeenCalledTimes(1);
+  });
+
+  test('FR-P2B-2: _invitePickGuest is a no-op when _inviteChoice is null', () => {
+    const ctx = makeCtx({ _inviteChoice: null });
+    vm.runInContext(`_invitePickGuest('ev1')`, ctx);
+    expect(ctx.render).not.toHaveBeenCalled();
+  });
+
+  test('FR-P2B-3: _inviteChangeParticipationType resets guestFormVisible to false', () => {
+    const ctx = makeCtx({
+      _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct', guestFormVisible: true },
+    });
+    vm.runInContext(`_inviteChangeParticipationType('ev1')`, ctx);
+    expect(ctx._inviteChoice.guestFormVisible).toBe(false);
+    expect(ctx.render).toHaveBeenCalledTimes(1);
+  });
+
+  test('FR-P2B-4: _inviteChangeParticipationType is a no-op for wrong eventId', () => {
+    const ctx = makeCtx({
+      _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct', guestFormVisible: true },
+    });
+    vm.runInContext(`_inviteChangeParticipationType('ev2')`, ctx);
+    expect(ctx._inviteChoice.guestFormVisible).toBe(true);
+    expect(ctx.render).not.toHaveBeenCalled();
   });
 });

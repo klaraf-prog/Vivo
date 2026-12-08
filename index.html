@@ -1447,7 +1447,7 @@ function _guestConversionCard(eventId) {
   return '';
 }
 
-function buildPollSection(ev) {
+function buildPollSection(ev, { locked = false } = {}) {
   if (!ev || !ev.poll) return '';
   const poll = ev.poll;
   const isCreator = _currentUser && ev.createdBy === _currentUser.uid;
@@ -1459,7 +1459,7 @@ function buildPollSection(ev) {
     const myRsvpStatus = (_currentUser && !_currentUser.isAnonymous && _userData)
       ? ((_userData.userEvents || {})[ev.id] || null)
       : (localStorage.getItem('vivo_rsvp_guest_' + ev.id) || null);
-    const rsvpButtons = isNonCreator ? `
+    const rsvpButtons = isNonCreator && !locked ? `
       <div style="margin-top:12px">
         <p class="small" style="margin:0 0 6px;font-weight:600;color:#183b28">Deine Antwort:</p>
         <div class="toggle">
@@ -1513,7 +1513,7 @@ function buildPollSection(ev) {
   const myVotes = new Set();
   options.forEach(([optId, o]) => { if (o.votes && o.votes[voterKey]) myVotes.add(optId); });
 
-  const showGuestForm = !_currentUser || _currentUser.isAnonymous || _isGuestSession;
+  const showGuestForm = !locked && (!_currentUser || _currentUser.isAnonymous || _isGuestSession);
   const anonName  = showGuestForm ? (localStorage.getItem('vivo_poll_anon_name') || '') : '';
   const anonEmail = showGuestForm ? (localStorage.getItem('vivo_guest_email') || '') : '';
   const anonHeader = showGuestForm ? `
@@ -1561,7 +1561,8 @@ function buildPollSection(ev) {
       ${namesHtml}
       <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px">
         <button class="btn ${iVoted ? '' : 'secondary'} full"
-          onclick="togglePollVote('${esc(ev.id)}','${esc(optId)}')">
+          onclick="togglePollVote('${esc(ev.id)}','${esc(optId)}')"
+          ${locked ? 'disabled' : ''}>
           ${iVoted ? _t('poll_voted') : _t('poll_vote_btn')}
         </button>
         ${isCreator ? `<button class="btn secondary full" style="color:#5CB87A;border-color:#5CB87A"
@@ -2783,7 +2784,9 @@ function _authEventPage() {
   const isGuest  = _isGuestSession;
   const myUid    = _currentUser ? _currentUser.uid : null;
   const isCreator = !isGuest && myUid && ev.createdBy === myUid;
-  const showChoicePanel = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === id);
+  const hasInviteChoice = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === id);
+  const showChoicePanel = hasInviteChoice && !_inviteChoice.guestFormVisible;
+  const showGuestForm   = hasInviteChoice && !!_inviteChoice.guestFormVisible;
   const myStatus = isGuest
     ? (guestEv && guestEv._guestRsvp !== null && guestEv._guestRsvp !== undefined
         ? guestEv._guestRsvp
@@ -2822,9 +2825,12 @@ function _authEventPage() {
     : '';
   const _storedInvTok = (() => { try { return localStorage.getItem('vivo_invite_' + id); } catch { return null; } })();
   const gpSaved = isGuest && (() => { try { return !!localStorage.getItem('vivo_gp_saved_' + id); } catch { return false; } })();
-  const rsvpSection = ev.cancelled ? '' : (
+  const pollSectionHtml = !ev.cancelled && hasPoll
+    ? buildPollSection(evWithId, { locked: showChoicePanel || showGuestForm })
+    : '';
+  const participationSection = ev.cancelled ? '' : (
     showChoicePanel ? `
-    <h2 class="section">RSVP</h2>
+    <h2 class="section">Teilnahme</h2>
     <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
       <p class="sub" style="margin:0 0 14px;font-size:14px">Wie möchtest du teilnehmen?</p>
       <div style="display:flex;flex-direction:column;gap:8px">
@@ -2833,7 +2839,23 @@ function _authEventPage() {
         <button class="btn secondary" style="width:100%" onclick="_invitePickGuest('${esc(id)}')">Als Gast fortfahren →</button>
       </div>
     </div>`
-    : hasPoll ? buildPollSection(evWithId)
+    : showGuestForm ? `
+    <h2 class="section">Als Gast fortfahren</h2>
+    <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
+      <input id="guest-inline-name" class="field" type="text" placeholder="Dein Name" value="${esc(localStorage.getItem('vivo_poll_anon_name') || '')}" style="margin-bottom:8px">
+      <input id="guest-inline-email" class="field" type="email" placeholder="deine@email.de" value="${esc(localStorage.getItem('vivo_guest_email') || '')}">
+      <div id="guest-inline-err" style="color:#c0392b;font-size:13px;min-height:18px;margin-top:4px"></div>
+    </div>
+    ${hasPoll
+      ? `<button class="btn" style="width:100%;margin-top:4px" onclick="_guestFormActivate('${esc(id)}')">Weiter →</button>`
+      : `<div class="toggle" style="margin-top:8px">
+          ${['dabei', 'vielleicht', 'nein'].map(s => `<button class="${myStatus === s ? 'on' : ''}" onclick="_guestInlineRsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`).join('')}
+         </div>`
+    }
+    <div style="margin-top:12px;text-align:center">
+      <button onclick="_inviteChangeParticipationType('${esc(id)}')" style="border:0;background:none;color:var(--muted);font-size:13px;cursor:pointer;text-decoration:underline">← Teilnahmeart ändern</button>
+    </div>`
+    : hasPoll ? ''
     : isGuest && !gpSaved ? `
     <h2 class="section">Deine Angaben</h2>
     <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
@@ -2868,7 +2890,8 @@ function _authEventPage() {
       <div class="small">${goingCount} going · Your RSVP: ${esc(label)}</div>
     </div>
     ${shareSection}
-    ${rsvpSection}
+    ${pollSectionHtml}
+    ${participationSection}
     <p class="footnote">Created by ${esc(ev.creatorName || '')}</p>
     ${cancelBtn}
   </div>`;
@@ -3678,11 +3701,9 @@ async function _handleInviteLink() {
 
 function _invitePickGuest(eventId) {
   const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
-  if (!choice || !choice.customToken || !_fbAuth) return;
-  _inviteChoice = null;
-  _fbAuth.signInWithCustomToken(choice.customToken)
-    .then(() => { _isGuestSession = true; render(); })
-    .catch(e => { console.warn('[someday] guest sign-in error:', e.message); _inviteChoice = choice; render(); });
+  if (!choice) return;
+  _inviteChoice = { ...choice, guestFormVisible: true };
+  render();
 }
 
 function _invitePickLogin(eventId) {
@@ -3701,6 +3722,12 @@ function _invitePickRegister(eventId) {
   set({ page: 'register' });
 }
 
+function _inviteChangeParticipationType(eventId) {
+  if (!_inviteChoice || _inviteChoice.eventId !== eventId) return;
+  _inviteChoice = { ..._inviteChoice, guestFormVisible: false };
+  render();
+}
+
 async function _guestInlineRsvp(eventId, fbStatus) {
   const nameEl  = document.getElementById('guest-inline-name');
   const emailEl = document.getElementById('guest-inline-email');
@@ -3710,6 +3737,18 @@ async function _guestInlineRsvp(eventId, fbStatus) {
   if (errEl) errEl.textContent = '';
   if (!name) { if (errEl) errEl.textContent = 'Bitte gib deinen Namen ein.'; return; }
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { if (errEl) errEl.textContent = 'Bitte gib eine gültige E-Mail-Adresse ein.'; return; }
+  if (!_currentUser && _inviteChoice && _inviteChoice.eventId === eventId
+      && _inviteChoice.customToken && _fbAuth) {
+    try {
+      await _fbAuth.signInWithCustomToken(_inviteChoice.customToken);
+      _isGuestSession = true;
+      _inviteChoice = null;
+    } catch (e) {
+      console.warn('[someday] guest sign-in error:', e.message);
+      if (errEl) errEl.textContent = 'Anmeldung fehlgeschlagen. Bitte erneut versuchen.';
+      return;
+    }
+  }
   if (!_currentUser) return;
   const guestId = getGuestId(eventId);
   const guestSecret = getGuestSecret(eventId);
@@ -3726,6 +3765,45 @@ async function _guestInlineRsvp(eventId, fbStatus) {
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
   } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
   _rsvpCheckGuestIdentity(eventId, fbStatus);
+}
+
+async function _guestFormActivate(eventId) {
+  const nameEl  = document.getElementById('guest-inline-name');
+  const emailEl = document.getElementById('guest-inline-email');
+  const errEl   = document.getElementById('guest-inline-err');
+  const name    = nameEl ? nameEl.value.trim() : (localStorage.getItem('vivo_poll_anon_name') || '');
+  const email   = emailEl ? emailEl.value.trim() : (localStorage.getItem('vivo_guest_email') || '');
+  if (errEl) errEl.textContent = '';
+  if (!name) { if (errEl) errEl.textContent = 'Bitte gib deinen Namen ein.'; return; }
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { if (errEl) errEl.textContent = 'Bitte gib eine gültige E-Mail-Adresse ein.'; return; }
+  if (!_currentUser && _inviteChoice && _inviteChoice.eventId === eventId
+      && _inviteChoice.customToken && _fbAuth) {
+    try {
+      await _fbAuth.signInWithCustomToken(_inviteChoice.customToken);
+      _isGuestSession = true;
+      _inviteChoice = null;
+    } catch (e) {
+      console.warn('[someday] guest sign-in error:', e.message);
+      if (errEl) errEl.textContent = 'Anmeldung fehlgeschlagen. Bitte erneut versuchen.';
+      return;
+    }
+  }
+  if (!_currentUser) return;
+  localStorage.setItem('vivo_poll_anon_name', name);
+  localStorage.setItem('vivo_guest_email', email);
+  const guestId = getGuestId(eventId);
+  const guestSecret = getGuestSecret(eventId);
+  try {
+    const idToken = await _currentUser.getIdToken();
+    const r = await fetch('/.netlify/functions/guest-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+      body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
+    });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); if (errEl) errEl.textContent = d.error || 'Fehler beim Speichern.'; return; }
+    localStorage.setItem('vivo_gp_saved_' + eventId, '1');
+  } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
+  render();
 }
 
 // ── Add-friend link handler ───────────────────────────────────────────────
