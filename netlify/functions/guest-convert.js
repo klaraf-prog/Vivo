@@ -63,21 +63,31 @@ exports.handler = async (event) => {
     return json(409, { error: 'Guest identity already migrated to a different account' });
   }
 
-  // Determine RSVP status from existing guest data
   const ev = evSnap.val();
   let rsvpStatus = 'invited';
 
-  // Check RSVP entries for a 'dabei' status tied to this guest
-  const rsvpsSnap = await db.ref(`events/${eventId}/rsvps`).once('value');
-  if (rsvpsSnap.exists()) {
-    const guestProfileSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
-    const guestName = guestProfileSnap.exists() ? (guestProfileSnap.val().name || '') : '';
-    const rsvps = rsvpsSnap.val();
-    for (const entry of Object.values(rsvps)) {
-      // Match guest RSVP entries: no userId (guest), name matches
-      if (!entry.userId && guestName && entry.name === guestName && entry.status === 'dabei') {
-        rsvpStatus = 'dabei';
-        break;
+  // Check new-format guestRsvps path first
+  const grSnap = await db.ref(`guestRsvps/${eventId}/${guestId}`).once('value');
+  if (grSnap.exists()) {
+    const grStatus = grSnap.val();
+    if (grStatus === 'dabei') rsvpStatus = 'dabei';
+    else if (grStatus === 'vielleicht') rsvpStatus = 'vielleicht';
+  }
+
+  // Fall back to scanning rsvp entries (old format: guestId field or name-match)
+  if (rsvpStatus === 'invited') {
+    const rsvpsSnap = await db.ref(`events/${eventId}/rsvps`).once('value');
+    if (rsvpsSnap.exists()) {
+      const rsvps = rsvpsSnap.val();
+      const guestProfileSnap = await db.ref(`guestProfiles/${eventId}/${guestId}`).once('value');
+      const guestName = guestProfileSnap.exists() ? (guestProfileSnap.val().name || '') : '';
+      for (const entry of Object.values(rsvps)) {
+        if (entry.guestId === guestId && (entry.status === 'dabei' || entry.status === 'vielleicht')) {
+          rsvpStatus = entry.status; break;
+        }
+        if (!entry.userId && guestName && entry.name === guestName && entry.status === 'dabei') {
+          rsvpStatus = 'dabei'; break;
+        }
       }
     }
   }
