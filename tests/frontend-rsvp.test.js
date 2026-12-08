@@ -208,7 +208,7 @@ describe('_rsvpGuest() — guest RSVP (R2 + UX1)', () => {
     defineRsvpFns(ctx);
     ctx._currentUser    = { getIdToken: mocks.getIdToken, isAnonymous: false };
     ctx._isGuestSession = true;
-    ctx._guestEventData = { id: 'ev1', _guestRsvp: { ev1: 'nein' } };
+    ctx._guestEventData = { id: 'ev1', _guestRsvp: 'nein' };
     // Simulate previously stored RSVP and invite token
     mocks.lsGetItem.mockImplementation(key => {
       if (key === 'vivo_rsvp_guest_ev1') return 'nein';
@@ -232,7 +232,7 @@ describe('_rsvpGuest() — guest RSVP (R2 + UX1)', () => {
   test('FR-R2b: rolls back _guestEventData state when server returns non-200', async () => {
     mocks.fetch.mockResolvedValue({ ok: false, json: async () => ({}), text: async () => 'err' });
     await vm.runInContext(`_rsvpGuest('ev1', 'dabei', 'Max')`, ctx);
-    expect(ctx._guestEventData._guestRsvp.ev1).toBe('nein');
+    expect(ctx._guestEventData._guestRsvp).toBe('nein');
   });
 
   // R2 — rollback on network error
@@ -303,5 +303,78 @@ describe('_rsvpGuest() — guest RSVP (R2 + UX1)', () => {
     await vm.runInContext(`_rsvpGuest('ev1', 'dabei', '')`, ctx);
     expect(ctx._rsvpInFlight.has('ev1')).toBe(false);
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+});
+
+// ── Phase 2: invite choice panel logic ───────────────────────────────────────
+
+describe('Phase 2: invite choice panel (FR-P2)', () => {
+  // Extract the isGuest / showChoicePanel logic from _authEventPage
+  // by running just the relevant variable declarations in a vm context.
+
+  function makeP2Context(overrides = {}) {
+    const ctx = {
+      _currentUser:    null,
+      _isGuestSession: false,
+      _inviteChoice:   null,
+      _userData:       null,
+      _guestEventData: null,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      ...overrides,
+    };
+    vm.createContext(ctx);
+    return ctx;
+  }
+
+  function evalLogic(ctx, eventId) {
+    const code = `
+      const isRealSession = !!(_currentUser && !_isGuestSession && !_currentUser.isAnonymous);
+      const isGuest = _isGuestSession;
+      const showChoicePanel = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === '${eventId}');
+      ({ isRealSession, isGuest, showChoicePanel })
+    `;
+    return vm.runInContext(code, ctx);
+  }
+
+  test('FR-P2-1: showChoicePanel=true when _inviteChoice set and user not logged in', () => {
+    const ctx = makeP2Context({ _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct' } });
+    const { showChoicePanel, isGuest } = evalLogic(ctx, 'ev1');
+    expect(showChoicePanel).toBe(true);
+    expect(isGuest).toBe(false);
+  });
+
+  test('FR-P2-2: showChoicePanel=false when _isGuestSession is true', () => {
+    const ctx = makeP2Context({
+      _isGuestSession: true,
+      _currentUser: { isAnonymous: false },
+      _inviteChoice: { eventId: 'ev1', inviteToken: 'tok', customToken: 'ct' },
+    });
+    const { showChoicePanel } = evalLogic(ctx, 'ev1');
+    expect(showChoicePanel).toBe(false);
+  });
+
+  test('FR-P2-3: showChoicePanel=false when _inviteChoice is null', () => {
+    const ctx = makeP2Context({ _inviteChoice: null });
+    const { showChoicePanel } = evalLogic(ctx, 'ev1');
+    expect(showChoicePanel).toBe(false);
+  });
+
+  test('FR-P2-4: isGuest=false for real logged-in user (not _isGuestSession)', () => {
+    const ctx = makeP2Context({
+      _currentUser: { isAnonymous: false },
+      _isGuestSession: false,
+    });
+    const { isGuest, isRealSession } = evalLogic(ctx, 'ev1');
+    expect(isGuest).toBe(false);
+    expect(isRealSession).toBe(true);
+  });
+
+  test('FR-P2-5: isGuest=true when _isGuestSession is true (after picking guest)', () => {
+    const ctx = makeP2Context({
+      _currentUser: { isAnonymous: false },
+      _isGuestSession: true,
+    });
+    const { isGuest } = evalLogic(ctx, 'ev1');
+    expect(isGuest).toBe(true);
   });
 });

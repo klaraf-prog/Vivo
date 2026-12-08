@@ -260,6 +260,7 @@ let _currentUser   = null; // Firebase User or null
 let _isGuestSession = false; // true when signed in via invite-link custom token
 let _guestConversionState = null; // null | 'prompt' | 'signup' | 'verify-email' | 'done'
 let _conversionEventId    = null; // eventId being converted
+let _inviteChoice = null; // null | {eventId, inviteToken, customToken} — set when non-logged-in user opens invite link
 let _userData      = null; // { uid, profile, userEvents, userSpaces } or null
 let _guestEventData = null; // event data for guests arriving via invite link
 let _authReady   = false;
@@ -614,6 +615,17 @@ function _initFirebaseAuth() {
           if (pendingJoin) {
             sessionStorage.removeItem('someday_pending_joinspace');
             _joinSpaceViaLink(pendingJoin);
+          }
+        } catch {}
+        try {
+          const pendingEvent = sessionStorage.getItem('someday_pending_event');
+          if (pendingEvent && !_isGuestSession) {
+            sessionStorage.removeItem('someday_pending_event');
+            const pe = JSON.parse(pendingEvent);
+            if (pe && pe.eventId) {
+              try { localStorage.setItem('vivo_invite_' + pe.eventId, pe.inviteToken || ''); } catch {}
+              set({ page: 'event', eventId: pe.eventId });
+            }
           }
         } catch {}
       }
@@ -1141,12 +1153,15 @@ async function _refreshUserData() {
 // Fetches fresh event data for a guest via invite token.
 async function _refreshGuestEventData(eventId, inviteToken) {
   try {
-    const res = await fetch(
-      `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(inviteToken)}`
-    );
+    const guestId = getGuestId(eventId);
+    const url = `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(inviteToken)}&guestId=${encodeURIComponent(guestId)}`;
+    const res = await fetch(url);
     if (res.ok) {
-      const data   = await res.json();
+      const data = await res.json();
       _guestEventData = { ...data.event, id: eventId };
+      if (data.guestRsvp !== null && data.guestRsvp !== undefined) {
+        _guestEventData._guestRsvp = data.guestRsvp;
+      }
       render();
     }
   } catch (e) { console.warn('[someday] guest data refresh error:', e.message); }
@@ -2240,7 +2255,7 @@ function _authCalendar() {
   </div>`;
 }
 
-async function _rsvp(eventId, fbStatus, guestName) {
+async function _rsvp(eventId, fbStatus, guestName, inviteToken) {
   if (_rsvpInFlight.has(eventId)) return;
   _rsvpInFlight.add(eventId);
   const prevStatus = _userData && _userData.userEvents ? _userData.userEvents[eventId] : undefined;
@@ -2251,6 +2266,13 @@ async function _rsvp(eventId, fbStatus, guestName) {
     const token = await _currentUser.getIdToken();
     const body  = { eventId, status: fbStatus };
     if (guestName) body.guestName = String(guestName).trim().slice(0, 100);
+    if (_isGuestSession) {
+      body.guestId = getGuestId(eventId);
+      body.guestSecret = getGuestSecret(eventId);
+    } else {
+      const storedTok = inviteToken || (() => { try { return localStorage.getItem('vivo_invite_' + eventId); } catch { return null; } })();
+      if (storedTok) body.inviteToken = storedTok;
+    }
     const res = await fetch('/.netlify/functions/event-rsvp', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -2757,20 +2779,18 @@ function _authEventPage() {
 
   if (!ev) return eventPage();
 
-  const isGuest  = !authEv;
+  const isRealSession = !!(_currentUser && !_isGuestSession && !_currentUser.isAnonymous);
+  const isGuest  = _isGuestSession;
   const myUid    = _currentUser ? _currentUser.uid : null;
   const isCreator = !isGuest && myUid && ev.createdBy === myUid;
+  const showChoicePanel = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === id);
   const myStatus = isGuest
-    ? (() => {
-        if (_currentUser && ev && ev.rsvps) {
-          const rsvpEntry = Object.values(ev.rsvps).find(r => r.userId === _currentUser.uid);
-          if (rsvpEntry) return rsvpEntry.status;
-        }
-        return localStorage.getItem('vivo_rsvp_guest_' + id) || null;
-      })()
-    : ((_userData.userEvents || {})[id]);
+    ? (guestEv && guestEv._guestRsvp !== null && guestEv._guestRsvp !== undefined
+        ? guestEv._guestRsvp
+        : ((() => { try { return localStorage.getItem('vivo_rsvp_guest_' + id); } catch { return null; } })() || null))
+    : (isRealSession ? ((_userData && _userData.userEvents || {})[id] || null) : null);
   let spaceName = 'Personal';
-  if (_userData.spaceEvents && _userData.spaces) {
+  if (_userData && _userData.spaceEvents && _userData.spaces) {
     for (const [sId, evts] of Object.entries(_userData.spaceEvents)) {
       if (evts && evts[id]) { spaceName = ((_userData.spaces[sId] || {}).name) || 'Personal'; break; }
     }
@@ -2800,30 +2820,38 @@ function _authEventPage() {
   const cancelBtn = isCreator && !ev.cancelled
     ? `<button class="chip" style="background:#fce8e8;color:#c0392b;border:1px solid #f5c6c6;margin-top:16px" onclick="_cancelEvent('${id}')">✕ Termin absagen</button>`
     : '';
-  const storedGuestName = isGuest ? (localStorage.getItem('vivo_poll_anon_name') || '') : '';
-  const storedGuestEmail = isGuest ? (localStorage.getItem('vivo_guest_email') || '') : '';
-  const guestIdentityForm = isGuest ? `
-    <div style="background:#fff;border-radius:12px;border:1px solid var(--line);padding:16px;margin-bottom:12px">
-      <p class="small" style="margin:0 0 8px;font-weight:500">Dein Name für die Teilnehmerliste:</p>
-      <input type="text" id="guest-name-rsvp" value="${esc(storedGuestName)}"
-        placeholder="Dein Name, z.B. Max Mustermann"
-        oninput="localStorage.setItem('vivo_poll_anon_name',this.value)"
-        class="field" style="margin-bottom:8px">
-      <input type="email" id="guest-email-rsvp" value="${esc(storedGuestEmail)}"
-        placeholder="E-Mail (für Terminbenachrichtigung)"
-        oninput="localStorage.setItem('vivo_guest_email',this.value)"
-        class="field" style="margin-bottom:4px">
-      <p class="small" style="margin:0;color:var(--muted);font-size:11px">Deine E-Mail wird ausschließlich für Benachrichtigungen zu diesem Event verwendet.</p>
-    </div>` : '';
-  const rsvpSection = ev.cancelled ? '' : (hasPoll ? buildPollSection(evWithId) : `
+  const _storedInvTok = (() => { try { return localStorage.getItem('vivo_invite_' + id); } catch { return null; } })();
+  const gpSaved = isGuest && (() => { try { return !!localStorage.getItem('vivo_gp_saved_' + id); } catch { return false; } })();
+  const rsvpSection = ev.cancelled ? '' : (hasPoll
+    ? buildPollSection(evWithId)
+    : showChoicePanel ? `
     <h2 class="section">RSVP</h2>
-    ${guestIdentityForm}
+    <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
+      <p class="sub" style="margin:0 0 14px;font-size:14px">Wie möchtest du teilnehmen?</p>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button class="btn" style="width:100%" onclick="_invitePickRegister('${esc(id)}')">Kostenlos registrieren</button>
+        <button class="btn secondary" style="width:100%" onclick="_invitePickLogin('${esc(id)}')">Anmelden</button>
+        <button class="btn secondary" style="width:100%" onclick="_invitePickGuest('${esc(id)}')">Als Gast fortfahren →</button>
+      </div>
+    </div>` : isGuest && !gpSaved ? `
+    <h2 class="section">Deine Angaben</h2>
+    <div style="padding:14px 16px;background:white;border:1px solid #d9e3d8;border-radius:14px;margin:12px 0">
+      <input id="guest-inline-name" class="field" type="text" placeholder="Dein Name" value="${esc(localStorage.getItem('vivo_poll_anon_name') || '')}" style="margin-bottom:8px">
+      <input id="guest-inline-email" class="field" type="email" placeholder="deine@email.de" value="${esc(localStorage.getItem('vivo_guest_email') || '')}">
+      <div id="guest-inline-err" style="color:#c0392b;font-size:13px;min-height:18px;margin-top:4px"></div>
+    </div>
+    <h2 class="section">RSVP</h2>
+    <div class="toggle">
+      ${['dabei', 'vielleicht', 'nein'].map(s => `<button class="${myStatus === s ? 'on' : ''}" onclick="_guestInlineRsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`).join('')}
+    </div>` : `
+    <h2 class="section">RSVP</h2>
     <div class="toggle">
       ${['dabei', 'vielleicht', 'nein'].map(s => {
-        const onclick = isGuest
+        const invArg = (!isGuest && isRealSession && _storedInvTok) ? `,'${esc(_storedInvTok)}'` : '';
+        const clickFn = isGuest
           ? `_rsvpCheckGuestIdentity('${id}','${s}')`
-          : `_rsvp('${id}','${s}')`;
-        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${onclick}">${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
+          : `_rsvp('${id}','${s}'${invArg})`;
+        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
       }).join('')}
     </div>`);
   return `<div class="content">
@@ -2921,7 +2949,7 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
 
   _rsvpInFlight.add(eventId);
   const prevLocalStatus = (() => { try { return localStorage.getItem('vivo_rsvp_guest_' + eventId); } catch { return null; } })();
-  const prevGuestRsvp = _guestEventData && _guestEventData._guestRsvp ? _guestEventData._guestRsvp[eventId] : undefined;
+  const prevGuestRsvp = _guestEventData ? _guestEventData._guestRsvp : undefined;
 
   try {
     // Profile save is sequential (before RSVP) so guestProfiles is populated
@@ -2960,8 +2988,7 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
     // Optimistic local update
     try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
     if (_guestEventData && _guestEventData.id === eventId) {
-      if (!_guestEventData._guestRsvp) _guestEventData._guestRsvp = {};
-      _guestEventData._guestRsvp[eventId] = fbStatus;
+      _guestEventData._guestRsvp = fbStatus;
     }
     render();
 
@@ -2970,6 +2997,10 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       const token = await _currentUser.getIdToken();
       const body  = { eventId, status: fbStatus };
       if (guestName) body.guestName = String(guestName).trim().slice(0, 100);
+      if (_isGuestSession) {
+        body.guestId = getGuestId(eventId);
+        body.guestSecret = getGuestSecret(eventId);
+      }
       const rsvpRes = await fetch('/.netlify/functions/event-rsvp', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -2983,8 +3014,8 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
           if (prevLocalStatus !== null) localStorage.setItem('vivo_rsvp_guest_' + eventId, prevLocalStatus);
           else localStorage.removeItem('vivo_rsvp_guest_' + eventId);
         } catch {}
-        if (_guestEventData && _guestEventData.id === eventId && _guestEventData._guestRsvp) {
-          _guestEventData._guestRsvp[eventId] = prevGuestRsvp;
+        if (_guestEventData && _guestEventData.id === eventId) {
+          _guestEventData._guestRsvp = prevGuestRsvp;
         }
         _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
       }
@@ -2995,8 +3026,8 @@ async function _rsvpGuest(eventId, fbStatus, guestName) {
       if (prevLocalStatus !== null) localStorage.setItem('vivo_rsvp_guest_' + eventId, prevLocalStatus);
       else localStorage.removeItem('vivo_rsvp_guest_' + eventId);
     } catch {}
-    if (_guestEventData && _guestEventData.id === eventId && _guestEventData._guestRsvp) {
-      _guestEventData._guestRsvp[eventId] = prevGuestRsvp;
+    if (_guestEventData && _guestEventData.id === eventId) {
+      _guestEventData._guestRsvp = prevGuestRsvp;
     }
     _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
   } finally {
@@ -3600,47 +3631,100 @@ window._loadActivities = async function _loadActivities_auth() {
 // Fetches event data server-side, signs in with a Firebase Custom Token so that
 // the RTDB rule (grantedEvent claim) allows reads, then navigates to the event.
 async function _handleInviteLink() {
-  const params    = new URLSearchParams(window.location.search);
-  const eventId   = params.get('e');
-  const token     = params.get('t');
+  const params  = new URLSearchParams(window.location.search);
+  const eventId = params.get('e');
+  const token   = params.get('t');
   if (!eventId || !token) return;
 
-  // Persist token so subsequent function calls (votes, RSVP) can retrieve it
   try { localStorage.setItem('vivo_invite_' + eventId, token); } catch {}
 
-  // Generate/retrieve stable per-event guest identity and secret.
-  // guestId is used for vote keys; guestSecret verifies profile writes (see guest-profile.js).
-  // Neither is embedded in the custom token — identity binding is via guestSecret, not token claims.
-  getGuestId(eventId);    // ensure localStorage entry exists
-  getGuestSecret(eventId); // ensure localStorage entry exists
+  // Ensure per-device guest identity exists before any server call
+  const guestId = getGuestId(eventId);
+  getGuestSecret(eventId);
 
+  // Wait for Firebase Auth to settle so we know if the user is logged in
+  while (!_authReady) await new Promise(r => setTimeout(r, 20));
+
+  let data;
   try {
-    const res = await fetch(
-      `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}`
-    );
-    if (!res.ok) {
-      console.warn('[someday] invite link invalid:', res.status);
-      return;
-    }
-    const data = await res.json();
-    _guestEventData = { ...data.event, id: eventId };
+    const url = `/.netlify/functions/guest-event?eventId=${encodeURIComponent(eventId)}&token=${encodeURIComponent(token)}&guestId=${encodeURIComponent(guestId)}`;
+    const res = await fetch(url);
+    if (!res.ok) { console.warn('[someday] invite link invalid:', res.status); return; }
+    data = await res.json();
+  } catch (e) { console.error('[someday] invite link error:', e.message); return; }
 
-    // Sign into Firebase with the custom token so RTDB reads succeed.
-    // The token now carries grantedEvent + guestId claims.
-    if (data.customToken && _fbAuth) {
-      try {
-        await _fbAuth.signInWithCustomToken(data.customToken);
-        _isGuestSession = true; // activates guestSecret-authenticated profile writes
-      } catch (e) { console.warn('[someday] guest Firebase sign-in error:', e.message); }
-    }
-
-    // Start periodic polling so guests see date confirmations without refreshing
-    _startGuestPolling(eventId, token);
-
-    set({ page: 'event', eventId });
-  } catch (e) {
-    console.error('[someday] invite link error:', e.message);
+  _guestEventData = { ...data.event, id: eventId };
+  if (data.guestRsvp !== null && data.guestRsvp !== undefined) {
+    _guestEventData._guestRsvp = data.guestRsvp;
   }
+
+  const isRealUser = _currentUser && !_isGuestSession && !_currentUser.isAnonymous;
+  if (isRealUser) {
+    // Already logged in: show event directly
+    _startGuestPolling(eventId, token);
+    set({ page: 'event', eventId });
+  } else if (_isGuestSession) {
+    // Already a guest session for this or another event
+    _startGuestPolling(eventId, token);
+    set({ page: 'event', eventId });
+  } else {
+    // Not logged in: store choice context, show event with choice panel
+    _inviteChoice = { eventId, inviteToken: token, customToken: data.customToken };
+    _startGuestPolling(eventId, token);
+    set({ page: 'event', eventId });
+  }
+}
+
+function _invitePickGuest(eventId) {
+  const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
+  if (!choice || !choice.customToken || !_fbAuth) return;
+  _inviteChoice = null;
+  _fbAuth.signInWithCustomToken(choice.customToken)
+    .then(() => { _isGuestSession = true; render(); })
+    .catch(e => { console.warn('[someday] guest sign-in error:', e.message); _inviteChoice = choice; render(); });
+}
+
+function _invitePickLogin(eventId) {
+  const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
+  if (!choice) return;
+  try { sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken })); } catch {}
+  _inviteChoice = null;
+  set({ page: 'login' });
+}
+
+function _invitePickRegister(eventId) {
+  const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
+  if (!choice) return;
+  try { sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken })); } catch {}
+  _inviteChoice = null;
+  set({ page: 'register' });
+}
+
+async function _guestInlineRsvp(eventId, fbStatus) {
+  const nameEl  = document.getElementById('guest-inline-name');
+  const emailEl = document.getElementById('guest-inline-email');
+  const errEl   = document.getElementById('guest-inline-err');
+  const name    = nameEl ? nameEl.value.trim() : (localStorage.getItem('vivo_poll_anon_name') || '');
+  const email   = emailEl ? emailEl.value.trim() : (localStorage.getItem('vivo_guest_email') || '');
+  if (errEl) errEl.textContent = '';
+  if (!name) { if (errEl) errEl.textContent = 'Bitte gib deinen Namen ein.'; return; }
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { if (errEl) errEl.textContent = 'Bitte gib eine gültige E-Mail-Adresse ein.'; return; }
+  if (!_currentUser) return;
+  const guestId = getGuestId(eventId);
+  const guestSecret = getGuestSecret(eventId);
+  try {
+    const idToken = await _currentUser.getIdToken();
+    const r = await fetch('/.netlify/functions/guest-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+      body: JSON.stringify({ eventId, guestId, name, email, guestSecret }),
+    });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); if (errEl) errEl.textContent = d.error || 'Fehler beim Speichern.'; return; }
+    localStorage.setItem('vivo_poll_anon_name', name);
+    localStorage.setItem('vivo_guest_email', email);
+    localStorage.setItem('vivo_gp_saved_' + eventId, '1');
+  } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
+  _rsvpCheckGuestIdentity(eventId, fbStatus);
 }
 
 // ── Add-friend link handler ───────────────────────────────────────────────
