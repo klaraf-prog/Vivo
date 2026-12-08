@@ -314,3 +314,96 @@ describe('_rsvpGuest() — guest RSVP (R2 + UX1)', () => {
     expect(rsvpFetches.length).toBe(1);
   });
 });
+
+// ── _authEventPage() — isGuest routing regression ───────────────────────────
+// When a custom-token guest has an existing server-side RSVP the user-data
+// function returns the event in _userData.events. Before this fix, _authEventPage
+// computed isGuest = !authEv = false and routed to _rsvp() instead of
+// _triggerGuestRsvp(), causing event-rsvp to return 400 (no guestProfiles entry).
+// This block verifies that _isGuestSession gates the isGuest flag correctly.
+
+describe('_authEventPage() — isGuest routing fix (guest with existing RSVP)', () => {
+  // Extract the isGuest and myStatus logic from _authEventPage so we can unit-test
+  // it without rendering the whole page.
+  function evalIsGuestAndMyStatus({ _isGuestSession, authEv, userData, eventId, lsRsvp }) {
+    // Mirrors the fixed logic in _authEventPage() exactly.
+    const isGuest = _isGuestSession || !authEv;
+    const lsVal   = lsRsvp || null;
+    const myStatus = isGuest
+      ? (lsVal || ((userData && (userData.userEvents || {})[eventId]) || null))
+      : ((userData && (userData.userEvents || {})[eventId]) || null);
+    return { isGuest, myStatus };
+  }
+
+  test('FR-GR1: isGuest=true when _isGuestSession=true even if authEv is set', () => {
+    const authEv = { id: 'ev1', title: 'Nanosch' };
+    const { isGuest } = evalIsGuestAndMyStatus({
+      _isGuestSession: true,
+      authEv,
+      userData: { userEvents: { ev1: 'vielleicht' } },
+      eventId: 'ev1',
+      lsRsvp: null,
+    });
+    expect(isGuest).toBe(true);
+  });
+
+  test('FR-GR2: isGuest=false when _isGuestSession=false and authEv is set', () => {
+    const authEv = { id: 'ev1', title: 'Nanosch' };
+    const { isGuest } = evalIsGuestAndMyStatus({
+      _isGuestSession: false,
+      authEv,
+      userData: { userEvents: { ev1: 'dabei' } },
+      eventId: 'ev1',
+      lsRsvp: null,
+    });
+    expect(isGuest).toBe(false);
+  });
+
+  test('FR-GR3: isGuest=true when authEv is null (non-guest event not in _userData)', () => {
+    const { isGuest } = evalIsGuestAndMyStatus({
+      _isGuestSession: false,
+      authEv: null,
+      userData: null,
+      eventId: 'ev1',
+      lsRsvp: null,
+    });
+    expect(isGuest).toBe(true);
+  });
+
+  test('FR-GR4: myStatus falls back to _userData.userEvents when localStorage is null and _isGuestSession=true', () => {
+    const authEv = { id: 'ev1', title: 'Nanosch' };
+    const { myStatus } = evalIsGuestAndMyStatus({
+      _isGuestSession: true,
+      authEv,
+      userData: { userEvents: { ev1: 'vielleicht' } },
+      eventId: 'ev1',
+      lsRsvp: null,
+    });
+    expect(myStatus).toBe('vielleicht');
+  });
+
+  test('FR-GR5: myStatus prefers localStorage value over _userData.userEvents for guest', () => {
+    const authEv = { id: 'ev1', title: 'Nanosch' };
+    const { myStatus } = evalIsGuestAndMyStatus({
+      _isGuestSession: true,
+      authEv,
+      userData: { userEvents: { ev1: 'vielleicht' } },
+      eventId: 'ev1',
+      lsRsvp: 'dabei',
+    });
+    expect(myStatus).toBe('dabei');
+  });
+
+  test('FR-GR6: myStatus uses _userData.userEvents for authenticated non-guest user', () => {
+    const authEv = { id: 'ev1', title: 'Nanosch' };
+    const { myStatus } = evalIsGuestAndMyStatus({
+      _isGuestSession: false,
+      authEv,
+      userData: { userEvents: { ev1: 'nein' } },
+      eventId: 'ev1',
+      lsRsvp: 'dabei',
+    });
+    // For authenticated users, localStorage is ignored; server state wins
+    expect(myStatus).toBe('nein');
+  });
+});

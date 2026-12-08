@@ -2809,10 +2809,12 @@ function _authEventPage() {
 
   if (!ev) return eventPage();
 
-  const isGuest  = !authEv;
+  const isGuest  = _isGuestSession || !authEv;
   const myUid    = _currentUser ? _currentUser.uid : null;
   const isCreator = !isGuest && myUid && ev.createdBy === myUid;
-  const myStatus = isGuest ? null : ((_userData.userEvents || {})[id]);
+  const myStatus = isGuest
+    ? (localStorage.getItem('vivo_rsvp_guest_' + id) || ((_userData && (_userData.userEvents || {})[id]) || null))
+    : ((_userData.userEvents || {})[id]);
   let spaceName = 'Personal';
   if (_userData.spaceEvents && _userData.spaces) {
     for (const [sId, evts] of Object.entries(_userData.spaceEvents)) {
