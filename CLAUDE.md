@@ -166,6 +166,48 @@ before they are taken. A previous approval does not carry over to a new session.
 - Tests must not make real network calls or write to Firebase (mock everything).
 - Do not label a feature "end-to-end tested" if only unit/mock tests were run.
 
+### Frontend validation tests
+
+Client-side validation logic in `index.html` (e.g. `saveCustom()`) is **not**
+covered by the server-side tests in `tests/event-create.test.js`. Dedicated
+frontend tests live in `tests/frontend-*.test.js` and extract functions via vm
+sandbox (see `tests/frontend-rsvp.test.js` for the pattern). Every client-side
+guard that was once broken and fixed **must** have a test here.
+
+---
+
+## Product Logic — Group Plan Space Assignment
+
+**Binding rule (do not change without owner approval):**
+
+| Event kind   | Space required? |
+|--------------|-----------------|
+| Personal     | Never           |
+| Group plan   | **Optional**    |
+| Idea         | Required        |
+
+A group plan (both poll and fixed-date) can be created without selecting any
+Space. Spaceless group plans are saved normally, generate a functional invite
+link, and are **not** publicly listed.
+
+After a spaceless group plan is saved, the app navigates to the Calendar view
+and opens the new event directly (using the `eventId` from the server response).
+
+### Regression history
+
+| Commit    | Change                                                                 |
+|-----------|------------------------------------------------------------------------|
+| `5e8b6e9` | Original fix: Space optional for polls (`&&D.method!=='poll'` guard)   |
+| `a4923ac` | **Regression introduced**: guard removed; Space required for ALL group plans; alert message reverted to English |
+| current   | Fix: Space optional for ALL group plan types (guard removed entirely)  |
+
+**Why the 654 existing tests did not catch this regression:**
+`tests/event-create.test.js` only covers the server-side Netlify function.
+The broken guard lives in the client-side `saveCustom()` function, which had no
+dedicated test at the time. The regression test in
+`tests/frontend-event-create.test.js` (added with commit fixing `a4923ac`)
+now catches any future recurrence.
+
 ---
 
 ## Commit Message Format
