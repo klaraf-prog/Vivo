@@ -161,3 +161,41 @@ describe('_fbOpenGroupPlans()', () => {
     expect(ctx._fbOpenGroupPlans()[0].owner).toBe('Privat');
   });
 });
+
+// ── formatHour ──────────────────────────────────────────────────────────────
+function extractFormatHour(html) {
+  const start = html.indexOf('function formatHour(n)');
+  if (start < 0) throw new Error('formatHour not found in index.html');
+  let depth = 0, i = start, started = false;
+  while (i < html.length) {
+    const ch = html[i];
+    if (ch === '{') { depth++; started = true; }
+    else if (ch === '}') { if (--depth === 0 && started) return html.slice(start, i + 1); }
+    i++;
+  }
+  throw new Error('formatHour: unclosed brace');
+}
+
+describe('formatHour()', () => {
+  let fmtCtx;
+  beforeAll(() => {
+    fmtCtx = vm.createContext({});
+    vm.runInContext(extractFormatHour(HTML), fmtCtx);
+  });
+
+  const fmt = n => fmtCtx.formatHour(n);
+  const parseTime = t => { const [h, m] = t.split(':').map(Number); return h + (m || 0) / 60; };
+
+  test('whole hour gives :00', () => { expect(fmt(18)).toBe('18:00'); });
+  test('half hour gives :30', () => { expect(fmt(18.5)).toBe('18:30'); });
+  test('18:37 — was rounded to 18:30 before fix', () => {
+    expect(fmt(parseTime('18:37'))).toBe('18:37');
+  });
+  test('18:09 — was rounded to 18:30 before fix', () => {
+    expect(fmt(parseTime('18:09'))).toBe('18:09');
+  });
+  test('07:05', () => { expect(fmt(parseTime('07:05'))).toBe('07:05'); });
+  test('23:59', () => { expect(fmt(parseTime('23:59'))).toBe('23:59'); });
+  test('zero-pads minutes below 10', () => { expect(fmt(parseTime('09:03'))).toBe('09:03'); });
+  test('zero-pads hour below 10', () => { expect(fmt(parseTime('08:00'))).toBe('08:00'); });
+});
