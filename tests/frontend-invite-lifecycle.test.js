@@ -440,3 +440,205 @@ describe('_inviteEventPage – "Wie geht\'s weiter?" hint', () => {
   });
 
 });
+
+// ── Auth-navigation regression tests ─────────────────────────────────────────
+// Verifies that "Anmelden", "Registrieren" and "Kostenlos registrieren" buttons
+// call the correct functions after the P0 navigation fix.
+
+describe('_inviteEventPage – auth button onclick attributes', () => {
+
+  test('new visitor: "Anmelden" calls _invitePickLogin, not set({page:login})', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(FINALIZED_POLL_EV, 'evt1');
+    expect(html).toContain("_invitePickLogin('evt1')");
+    expect(html).not.toContain("page:'login'");
+    expect(html).not.toContain("page:\\'login\\'");
+  });
+
+  test('new visitor: "Registrieren" calls _invitePickRegister, not set({page:register})', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(FINALIZED_POLL_EV, 'evt1');
+    expect(html).toContain("_invitePickRegister('evt1')");
+    expect(html).not.toContain("page:'register'");
+    expect(html).not.toContain("page:\\'register\\'");
+  });
+
+  test('confirmed guest: "Kostenlos registrieren" calls _inviteGuestRegister (not _invitePickRegister)', () => {
+    const confirmedEv = { ...FINALIZED_POLL_EV, _guestRsvp: 'dabei' };
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(confirmedEv, 'evt1', { isConfirmedGuest: true });
+    expect(html).toContain("_inviteGuestRegister('evt1')");
+    expect(html).not.toContain("_invitePickRegister('evt1')");
+  });
+
+});
+
+// ── _invitePickLogin / _invitePickRegister / _inviteGuestRegister unit tests ──
+
+function extractAuthNavFunctions(html) {
+  const start = html.indexOf('\nfunction _invitePickGuest(');
+  const end   = html.indexOf('\nasync function _guestInlineRsvp(', start);
+  if (start < 0 || end < 0) throw new Error('Could not locate invite pick functions');
+  return html.slice(start + 1, end);
+}
+
+function makeNavContext(overrides = {}) {
+  const sessionStorageMock = {
+    data: {},
+    getItem(k) { return this.data[k] !== undefined ? this.data[k] : null; },
+    setItem(k, v) { this.data[k] = v; },
+    removeItem(k) { delete this.data[k]; },
+  };
+  const localStorageMock = {
+    data: {},
+    getItem(k) { return this.data[k] !== undefined ? this.data[k] : null; },
+    setItem(k, v) { this.data[k] = v; },
+    removeItem(k) { delete this.data[k]; },
+  };
+  const ctx = {
+    esc: s => String(s),
+    _inviteChoice: null,
+    _pendingRsvp: null,
+    _pendingPollEventId: null,
+    _pendingPollVotes: new Set(),
+    _isGuestSession: false,
+    _fbAuth: null,
+    sessionStorage: sessionStorageMock,
+    localStorage: localStorageMock,
+    nav: jest.fn(),
+    render: jest.fn(),
+    set: jest.fn(),
+    console,
+    String, Object, JSON,
+    ...overrides,
+  };
+  vm.createContext(ctx);
+  ctx.window = ctx; // window._authMode = ... in extracted code maps to ctx._authMode
+  ctx._authMode = overrides._authMode || 'signin';
+  vm.runInContext(extractAuthNavFunctions(HTML), ctx);
+  return ctx;
+}
+
+describe('_invitePickLogin', () => {
+
+  test('no-op when _inviteChoice is null', () => {
+    const ctx = makeNavContext({ _inviteChoice: null });
+    ctx._invitePickLogin('evt1');
+    expect(ctx.nav).not.toHaveBeenCalled();
+    expect(ctx.sessionStorage.getItem('someday_pending_event')).toBeNull();
+  });
+
+  test('no-op when _inviteChoice is for a different event', () => {
+    const ctx = makeNavContext({ _inviteChoice: { eventId: 'other', inviteToken: 'tok' } });
+    ctx._invitePickLogin('evt1');
+    expect(ctx.nav).not.toHaveBeenCalled();
+  });
+
+  test('saves pending event and calls nav("Profile") with signin mode', () => {
+    const ctx = makeNavContext({ _inviteChoice: { eventId: 'evt1', inviteToken: 'tok123' } });
+    ctx._invitePickLogin('evt1');
+    expect(ctx._authMode).toBe('signin');
+    expect(ctx.nav).toHaveBeenCalledWith('Profile');
+    const stored = JSON.parse(ctx.sessionStorage.getItem('someday_pending_event'));
+    expect(stored).toMatchObject({ eventId: 'evt1', inviteToken: 'tok123' });
+  });
+
+  test('clears _inviteChoice after navigation', () => {
+    const ctx = makeNavContext({ _inviteChoice: { eventId: 'evt1', inviteToken: 'tok' } });
+    ctx._invitePickLogin('evt1');
+    expect(ctx._inviteChoice).toBeNull();
+  });
+
+  test('never calls set() — no longer uses set({page:"login"})', () => {
+    const ctx = makeNavContext({ _inviteChoice: { eventId: 'evt1', inviteToken: 'tok' } });
+    ctx._invitePickLogin('evt1');
+    expect(ctx.set).not.toHaveBeenCalled();
+  });
+
+});
+
+describe('_invitePickRegister', () => {
+
+  test('saves pending event and calls nav("Profile") with signup mode', () => {
+    const ctx = makeNavContext({ _inviteChoice: { eventId: 'evt1', inviteToken: 'regTok' } });
+    ctx._invitePickRegister('evt1');
+    expect(ctx._authMode).toBe('signup');
+    expect(ctx.nav).toHaveBeenCalledWith('Profile');
+    const stored = JSON.parse(ctx.sessionStorage.getItem('someday_pending_event'));
+    expect(stored).toMatchObject({ eventId: 'evt1', inviteToken: 'regTok' });
+  });
+
+  test('never calls set() — no longer uses set({page:"register"})', () => {
+    const ctx = makeNavContext({ _inviteChoice: { eventId: 'evt1', inviteToken: 'tok' } });
+    ctx._invitePickRegister('evt1');
+    expect(ctx.set).not.toHaveBeenCalled();
+  });
+
+  test('pending poll votes are saved to sessionStorage', () => {
+    const ctx = makeNavContext({
+      _inviteChoice: { eventId: 'evt1', inviteToken: 'tok' },
+      _pendingPollEventId: 'evt1',
+    });
+    ctx._pendingPollVotes = new Set(['opt1', 'opt2']);
+    ctx._invitePickRegister('evt1');
+    const votes = JSON.parse(ctx.sessionStorage.getItem('someday_pending_poll_votes'));
+    expect(votes).toContain('opt1');
+    expect(votes).toContain('opt2');
+  });
+
+});
+
+describe('_inviteGuestRegister', () => {
+
+  test('saves pending event from localStorage inviteToken', () => {
+    const ctx = makeNavContext();
+    ctx.localStorage.data['vivo_invite_evt1'] = 'storedTok';
+    ctx._inviteGuestRegister('evt1');
+    const stored = JSON.parse(ctx.sessionStorage.getItem('someday_pending_event'));
+    expect(stored).toMatchObject({ eventId: 'evt1', inviteToken: 'storedTok' });
+  });
+
+  test('calls nav("Profile") with signup mode (non-guest path)', () => {
+    const ctx = makeNavContext({ _isGuestSession: false, _fbAuth: null });
+    ctx._inviteGuestRegister('evt1');
+    expect(ctx._authMode).toBe('signup');
+    expect(ctx.nav).toHaveBeenCalledWith('Profile');
+  });
+
+  test('signs out guest session before nav when _isGuestSession is true', async () => {
+    const signOut = jest.fn().mockResolvedValue(undefined);
+    const ctx = makeNavContext({
+      _isGuestSession: true,
+      _fbAuth: { signOut },
+    });
+    ctx._inviteGuestRegister('evt1');
+    expect(signOut).toHaveBeenCalled();
+    await Promise.resolve();
+    expect(ctx.nav).toHaveBeenCalledWith('Profile');
+  });
+
+  test('calls nav even if signOut rejects', async () => {
+    const signOut = jest.fn().mockRejectedValue(new Error('network'));
+    const ctx = makeNavContext({
+      _isGuestSession: true,
+      _fbAuth: { signOut },
+    });
+    ctx._inviteGuestRegister('evt1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctx.nav).toHaveBeenCalledWith('Profile');
+  });
+
+  test('clears someday_pending_rsvp and poll_votes', () => {
+    const ctx = makeNavContext();
+    ctx.sessionStorage.data['someday_pending_rsvp'] = 'dabei';
+    ctx.sessionStorage.data['someday_pending_poll_votes'] = '["opt1"]';
+    ctx._inviteGuestRegister('evt1');
+    expect(ctx.sessionStorage.getItem('someday_pending_rsvp')).toBeNull();
+    expect(ctx.sessionStorage.getItem('someday_pending_poll_votes')).toBeNull();
+  });
+
+});

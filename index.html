@@ -573,6 +573,7 @@ function _initFirebaseAuth() {
     _fbAuth.onAuthStateChanged(async user => {
       _currentUser = user || null;
       _userData    = null;
+      _isGuestSession = false; // reset on every auth-state change; re-set below if guest claim present
       if (user) {
         try {
           let token = await user.getIdToken();
@@ -3037,7 +3038,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
     bottomPanel = confirmPanel + nextStepsHint + `<div class="invite-panel" style="text-align:center;padding:16px 15px;margin-top:4px">
       <div style="font-size:14px;font-weight:700;color:#1a5e30;margin-bottom:4px">Lust auf mehr Someday?</div>
       <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Plane deine eigenen Treffen und bring deine Freunde zusammen.</div>
-      <button class="btn" onclick="_invitePickRegister('${esc(id)}')" style="width:100%">Kostenlos registrieren</button>
+      <button class="btn" onclick="_inviteGuestRegister('${esc(id)}')" style="width:100%">Kostenlos registrieren</button>
       <div style="font-size:11px;color:var(--muted);margin-top:8px">Deine Teilnahme ist auch ohne Account möglich.</div>
     </div>`;
   } else if (showGuestForm) {
@@ -4137,7 +4138,8 @@ function _invitePickLogin(eventId) {
     else sessionStorage.removeItem('someday_pending_poll_votes');
   } catch {}
   _inviteChoice = null;
-  set({ page: 'login' });
+  window._authMode = 'signin';
+  nav('Profile');
 }
 
 function _invitePickRegister(eventId) {
@@ -4152,7 +4154,29 @@ function _invitePickRegister(eventId) {
     else sessionStorage.removeItem('someday_pending_poll_votes');
   } catch {}
   _inviteChoice = null;
-  set({ page: 'register' });
+  window._authMode = 'signup';
+  nav('Profile');
+}
+
+// Called from the "Kostenlos registrieren" CTA shown to confirmed guests after RSVP.
+// _inviteChoice is already null at that point, so we build context from localStorage.
+function _inviteGuestRegister(eventId) {
+  try {
+    const inviteToken = (() => { try { return localStorage.getItem('vivo_invite_' + eventId) || ''; } catch { return ''; } })();
+    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken }));
+    sessionStorage.removeItem('someday_pending_rsvp');
+    sessionStorage.removeItem('someday_pending_poll_votes');
+  } catch {}
+  window._authMode = 'signup';
+  // The guest is currently signed in with a custom token. Sign out first so
+  // _profileTab() shows the registration form instead of the authenticated view.
+  if (_fbAuth && _isGuestSession) {
+    _fbAuth.signOut()
+      .then(() => { nav('Profile'); })
+      .catch(() => { nav('Profile'); });
+  } else {
+    nav('Profile');
+  }
 }
 
 function _inviteChangeParticipationType(eventId) {
