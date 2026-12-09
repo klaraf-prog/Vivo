@@ -1523,24 +1523,23 @@ function buildPollSection(ev, { locked = false } = {}) {
       ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.description || null)
       : null;
     const calendarButtons = confirmedDate ? `
-      <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn secondary" style="font-size:13px;padding:8px 14px"
           onclick="_downloadICSForEvent('${esc(ev.id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">
-          📥 ICS
+          Kalender-Datei
         </button>
         <a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer"
           class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">
-          📅 Google Kalender
+          Google Kalender
         </a>
       </div>` : '';
     const convCard1 = _isGuestSession && _convState(ev.id) !== 'done'
       ? _guestConversionCard(ev.id) : '';
-    return `<h2 class="section">${_t('poll_section_title')}</h2>
+    return `<h2 class="section">Bestätigter Termin</h2>
     <div class="poll-card confirmed">
-      <div class="poll-card-date">${_t('poll_confirmed_toast').split('!')[0]}:
-        ${_fmtPollDate(confirmedDate, confirmedTime)}</div>
-      ${calendarButtons}
+      <div class="poll-card-date">${_fmtPollDate(confirmedDate, confirmedTime)}</div>
       ${rsvpButtons}
+      ${calendarButtons}
     </div>${convCard1}`;
   }
 
@@ -1783,8 +1782,8 @@ function _parseTime(t) {
   return h + (m || 0) / 60;
 }
 
-const _rsvpToLabel = { dabei: 'Going', vielleicht: 'Maybe', nein: "Can't", created: 'Going' };
-const _labelToRsvp = { Going: 'dabei', Maybe: 'vielleicht', "Can't": 'nein' };
+const _rsvpToLabel = { dabei: 'Dabei', vielleicht: 'Vielleicht', nein: 'Abgesagt', created: 'Dabei' };
+const _labelToRsvp = { Dabei: 'dabei', Vielleicht: 'vielleicht', Abgesagt: 'nein' };
 
 const _spaceColors = [
   ['#d8f5d5','#268547'], ['#dce8f5','#265985'], ['#f5e8d8','#855226'],
@@ -1807,11 +1806,11 @@ function _spaceFormTargets() {
 }
 
 function _realCalOwners() {
-  const owners = { Personal: ['#f9dce6','#b34d76'] };
+  const owners = { Privat: ['#f9dce6','#b34d76'] };
   if (_userData && _userData.spaces) {
     let i = 0;
     Object.values(_userData.spaces).forEach(sp => {
-      if (sp && sp.name && sp.name !== 'Personal') {
+      if (sp && sp.name && sp.name !== 'Privat') {
         owners[sp.name] = _spaceColors[i % _spaceColors.length];
         i++;
       }
@@ -1843,7 +1842,7 @@ function _fbCalEntries() {
       start:     _parseTime(ev.time),
       end:       _parseTime(ev.time) + 1,
       title:     `${ev.emoji || ''} ${ev.title || ''}`.trim(),
-      owner:     eventSpaceName[id] || 'Personal',
+      owner:     eventSpaceName[id] || 'Privat',
       _fbStatus: status,
       _firebase: true,
     };
@@ -2346,7 +2345,10 @@ async function _rsvp(eventId, fbStatus, guestName, inviteToken) {
     if (!res.ok) {
       if (_userData && _userData.userEvents) _userData.userEvents[eventId] = prevStatus;
       _showToast('Deine Zusage konnte nicht gespeichert werden.', true);
-    } else if (!_isGuestSession) {
+    } else if (_isGuestSession) {
+      if (_guestEventData && _guestEventData.id === eventId) _guestEventData._guestRsvp = fbStatus;
+      try { localStorage.setItem('vivo_rsvp_guest_' + eventId, fbStatus); } catch {}
+    } else {
       _refreshUserData().catch(() => {});
     }
   } catch (e) {
@@ -2920,8 +2922,8 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
     const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
     const gCalUrl = confirmedDate ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.details || null) : null;
     const calButtons = confirmedDate ? `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
-      <button class="btn secondary" style="font-size:13px;padding:7px 13px" onclick="_downloadICSForEvent('${esc(id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">📥 ICS</button>
-      ${gCalUrl ? `<a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer" class="btn secondary" style="font-size:13px;padding:7px 13px;text-decoration:none;display:inline-block">📅 Google Kalender</a>` : ''}
+      <button class="btn secondary" style="font-size:13px;padding:8px 14px" onclick="_downloadICSForEvent('${esc(id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">Kalender-Datei</button>
+      ${gCalUrl ? `<a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer" class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>` : ''}
     </div>` : '';
     const rsvpSubmitted = isConfirmedGuest && displayRsvp != null;
     let nudgeHtml = '';
@@ -2942,7 +2944,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
       const btnClick = isConfirmedGuest
         ? `_rsvp('${esc(id)}','${s}')`
         : `_setPendingRsvp('${esc(id)}','${s}')`;
-      return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}">${rsvpLabels[s]}</button>`;
+      return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${rsvpLabels[s]}</button>`;
     }).join('');
     selectionHtml = `<div>
       <div class="invite-panel" style="padding:13px 15px;margin-bottom:4px">
@@ -2961,7 +2963,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
       const btnClick = isConfirmedGuest
         ? `_rsvp('${esc(id)}','${s}')`
         : `_setPendingRsvp('${esc(id)}','${s}')`;
-      return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}">${rsvpLabels[s]}</button>`;
+      return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${rsvpLabels[s]}</button>`;
     }).join('');
     selectionHtml = `<div>
       <div class="invite-sec-label">Nimmst du teil?</div>
@@ -3039,6 +3041,13 @@ function _authEventPage() {
   const isGuest  = _isGuestSession;
   const myUid    = _currentUser ? _currentUser.uid : null;
   const isCreator = !isGuest && myUid && ev.createdBy === myUid;
+  const fmtDateDE = (d, t) => {
+    if (!d) return '';
+    try {
+      const ds = new Date(d + 'T00:00:00').toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+      return t ? ds + ', ' + t + ' Uhr' : ds;
+    } catch { return d + (t ? ', ' + t + ' Uhr' : ''); }
+  };
   const hasInviteChoice = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === id);
   const showChoicePanel = hasInviteChoice && !_inviteChoice.guestFormVisible;
   const showGuestForm   = hasInviteChoice && !!_inviteChoice.guestFormVisible;
@@ -3065,13 +3074,13 @@ function _authEventPage() {
         ? guestEv._guestRsvp
         : ((() => { try { return localStorage.getItem('vivo_rsvp_guest_' + id); } catch { return null; } })() || null))
     : (isRealSession ? ((_userData && _userData.userEvents || {})[id] || null) : null);
-  let spaceName = 'Personal';
+  let spaceName = 'Privat';
   if (_userData && _userData.spaceEvents && _userData.spaces) {
     for (const [sId, evts] of Object.entries(_userData.spaceEvents)) {
-      if (evts && evts[id]) { spaceName = ((_userData.spaces[sId] || {}).name) || 'Personal'; break; }
+      if (evts && evts[id]) { spaceName = ((_userData.spaces[sId] || {}).name) || 'Privat'; break; }
     }
   }
-  const label = myStatus ? (_rsvpToLabel[myStatus] || myStatus) : 'No RSVP';
+  const label = myStatus ? (_rsvpToLabel[myStatus] || myStatus) : 'Kein RSVP';
   const rsvpList = Object.values(ev.rsvps || {});
   const goingCount = rsvpList.filter(r => r.status === 'dabei').length;
   const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
@@ -3122,7 +3131,7 @@ function _authEventPage() {
     ${hasPoll
       ? `<button class="btn" style="width:100%;margin-top:4px" onclick="_guestFormActivate('${esc(id)}')">Weiter →</button>`
       : `<div class="toggle" style="margin-top:8px">
-          ${['dabei', 'vielleicht', 'nein'].map(s => `<button class="${myStatus === s ? 'on' : ''}" onclick="_guestInlineRsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`).join('')}
+          ${['dabei', 'vielleicht', 'nein'].map(s => `<button class="${myStatus === s ? 'on' : ''}" onclick="_guestInlineRsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Dabei', vielleicht: 'Vielleicht', nein: '✗ Nein' }[s]}</button>`).join('')}
          </div>`
     }
     <div style="margin-top:12px;text-align:center">
@@ -3138,7 +3147,7 @@ function _authEventPage() {
     </div>
     <h2 class="section">RSVP</h2>
     <div class="toggle">
-      ${['dabei', 'vielleicht', 'nein'].map(s => `<button class="${myStatus === s ? 'on' : ''}" onclick="_guestInlineRsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`).join('')}
+      ${['dabei', 'vielleicht', 'nein'].map(s => `<button class="${myStatus === s ? 'on' : ''}" onclick="_guestInlineRsvp('${id}','${s}')" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Dabei', vielleicht: 'Vielleicht', nein: '✗ Nein' }[s]}</button>`).join('')}
     </div>` : `
     <h2 class="section">RSVP</h2>
     <div class="toggle">
@@ -3147,25 +3156,89 @@ function _authEventPage() {
         const clickFn = isGuest
           ? `_rsvpCheckGuestIdentity('${id}','${s}')`
           : `_rsvp('${id}','${s}'${invArg})`;
-        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Going', vielleicht: 'Maybe', nein: '✗ No' }[s]}</button>`;
+        return `<button class="${myStatus === s ? 'on' : ''}" onclick="${clickFn}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${{ dabei: '✓ Dabei', vielleicht: 'Vielleicht', nein: '✗ Nein' }[s]}</button>`;
       }).join('')}
     </div>`);
+  const uidToName = {};
+  Object.values(ev.rsvps || {}).forEach(r => { if (r.userId) uidToName[r.userId] = r.name; });
+  if (_userData && _userData.friendProfiles) {
+    Object.entries(_userData.friendProfiles).forEach(([uid, p]) => { if (p && p.displayName) uidToName[uid] = p.displayName; });
+  }
+  if (myUid && _userData && _userData.profile && _userData.profile.displayName) {
+    uidToName[myUid] = _userData.profile.displayName;
+  }
+
+  let participantSection = '';
+  if (isCreator) {
+    const participants = [];
+    const rsvpGuestIds = new Set();
+    const rsvpUserIds = new Set([myUid].filter(Boolean));
+    Object.values(ev.rsvps || {}).forEach(r => {
+      if (!r.name || !r.status) return;
+      if (r.userId === myUid) return;
+      if (r.guestId) rsvpGuestIds.add(r.guestId);
+      if (r.userId) rsvpUserIds.add(r.userId);
+      participants.push({ name: r.name, status: r.status });
+    });
+    if (hasPoll && ev.poll && ev.poll.options) {
+      Object.values(ev.poll.options).forEach(opt => {
+        Object.entries(opt.votes || {}).forEach(([k, v]) => {
+          if (k.startsWith('g_')) {
+            const gid = k.slice(2);
+            if (!rsvpGuestIds.has(gid)) {
+              rsvpGuestIds.add(gid);
+              const name = (v && typeof v === 'object' && v.name) ? v.name : '(Gast)';
+              participants.push({ name, status: 'ausstehend' });
+            }
+          } else if (k !== myUid && !rsvpUserIds.has(k)) {
+            rsvpUserIds.add(k);
+            participants.push({ name: uidToName[k] || k.slice(0, 6) + '…', status: 'ausstehend' });
+          }
+        });
+      });
+    }
+    const statusConf = {
+      dabei:      { label: 'Zugesagt',   bg: '#d4f0dc', fg: '#1a5e30' },
+      vielleicht: { label: 'Vielleicht', bg: '#fdf3dc', fg: '#855226' },
+      nein:       { label: 'Abgesagt',   bg: '#fce8e8', fg: '#c0392b' },
+      ausstehend: { label: 'Ausstehend', bg: '#f0f0f0', fg: '#666' },
+    };
+    const chip = (s) => { const c = statusConf[s] || statusConf.ausstehend; return `<span style="font-size:12px;padding:3px 8px;border-radius:10px;background:${c.bg};color:${c.fg}">${c.label}</span>`; };
+    const totalCount = 1 + participants.length;
+    participantSection = `
+      <h2 class="section">Teilnehmende (${totalCount})</h2>
+      <div style="margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)">
+          <div style="display:flex;align-items:center;gap:8px">
+            <strong>${esc(ev.creatorName || 'Du')}</strong>
+            <span style="font-size:10px;padding:2px 7px;border-radius:10px;background:#e8f8ed;color:#1a5e30">Veranstalter</span>
+          </div>
+          ${chip('dabei')}
+        </div>
+        ${participants.map(p => `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)">
+          <strong>${esc(p.name)}</strong>
+          ${chip(p.status)}
+        </div>`).join('')}
+        ${participants.length === 0 ? `<div class="small" style="color:var(--muted);padding:8px 0">Noch keine weiteren Teilnehmenden.</div>` : ''}
+      </div>`;
+  }
+
   return `<div class="content">
-    <button class="back" onclick="nav('Calendar')">← Calendar</button>
+    <button class="back" onclick="nav('Calendar')">← Kalender</button>
     <div class="eyebrow">${esc(spaceName)}</div>
     <h1 class="headline">${esc(((ev.emoji || '') + ' ' + (ev.title || '')).trim())}</h1>
     ${cancelledBanner}
     <div class="mutedbox">
-      ${ev.date ? `<strong>${esc(ev.date)}</strong>` : `<strong style="color:var(--muted)">${_t('poll_date_open')}</strong>`}
-      ${ev.time ? `<p>${esc(ev.time)}</p>` : ''}
+      ${ev.date ? `<strong>${esc(fmtDateDE(ev.date, ev.time))}</strong>` : `<strong style="color:var(--muted)">${_t('poll_date_open')}</strong>`}
       ${ev.location ? `<p>⌖ ${esc(ev.location)}</p>` : ''}
       ${ev.details ? `<p>${esc(ev.details)}</p>` : ''}
-      <div class="small">${goingCount} going · Your RSVP: ${esc(label)}</div>
+      <div class="small">${goingCount} dabei · Mein RSVP: ${esc(label)}</div>
     </div>
     ${shareSection}
     ${pollSectionHtml}
     ${participationSection}
-    <p class="footnote">Created by ${esc(ev.creatorName || '')}</p>
+    ${participantSection}
+    <p class="footnote">Erstellt von ${esc(ev.creatorName || '')}</p>
     ${cancelBtn}
   </div>`;
 }

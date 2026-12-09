@@ -45,6 +45,7 @@ function makeContext(overrides = {}) {
     _pendingPollEventId:        null,
     _pendingPollVotes:          new Set(),
     _pendingRsvp:               null,
+    _rsvpInFlight:              new Set(),
     _formatTileDate: jest.fn().mockReturnValue({ day: 'Mo', date: '20.12.' }),
     _clientGoogleCalUrl: jest.fn().mockReturnValue('https://calendar.google.com/test'),
     _fmtPollDate: jest.fn().mockImplementation((d, t) => d + (t ? ' ' + t : '')),
@@ -151,11 +152,11 @@ describe('_inviteEventPage – event lifecycle rendering', () => {
     expect(html).toContain('Absagen');
   });
 
-  test('finalized poll: shows ICS calendar button', () => {
+  test('finalized poll: shows calendar buttons', () => {
     const ctx = makeContext();
     const fn  = buildFn(ctx);
     const html = fn(FINALIZED_POLL_EV, 'evt1');
-    expect(html).toContain('ICS');
+    expect(html).toContain('Kalender-Datei');
     expect(html).toContain('Google Kalender');
   });
 
@@ -355,7 +356,7 @@ describe('_inviteEventPage – visual hierarchy (calendar after RSVP)', () => {
     const fn  = buildFn(ctx);
     const html = fn(FINALIZED_POLL_EV, 'evt1');
     const rsvpPos = html.indexOf('invite-rsvp-row');
-    const calPos  = html.indexOf('ICS');
+    const calPos  = html.indexOf('Kalender-Datei');
     expect(rsvpPos).toBeGreaterThan(-1);
     expect(calPos).toBeGreaterThan(-1);
     expect(calPos).toBeGreaterThan(rsvpPos);
@@ -367,7 +368,7 @@ describe('_inviteEventPage – visual hierarchy (calendar after RSVP)', () => {
     const html = fn(FINALIZED_POLL_EV, 'evt1');
     // Find the closing tag of the confirmed-date card, then verify ICS comes after
     const cardEnd = html.indexOf('183b28');  // color unique to the confirmed date text
-    const icsPos  = html.indexOf('ICS');
+    const icsPos  = html.indexOf('Kalender-Datei');
     expect(icsPos).toBeGreaterThan(cardEnd);
   });
 
