@@ -392,3 +392,50 @@ describe('_inviteEventPage – visual hierarchy (calendar after RSVP)', () => {
   });
 
 });
+
+describe('_inviteEventPage – "Wie geht\'s weiter?" hint', () => {
+
+  test('active poll + confirmed guest: hint is shown', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(ACTIVE_POLL_EV, 'evt1', { isConfirmedGuest: true });
+    expect(html).toContain("Wie geht's weiter?");
+    expect(html).toContain('informieren wir dich per E-Mail');
+  });
+
+  test('active poll + confirmed guest: hint appears between confirmation and CTA', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(ACTIVE_POLL_EV, 'evt1', { isConfirmedGuest: true });
+    const confirmPos = html.indexOf('Deine Abstimmung wurde gespeichert');
+    const hintPos    = html.indexOf("Wie geht's weiter?");
+    const ctaPos     = html.indexOf('Lust auf mehr Someday?');
+    expect(confirmPos).toBeGreaterThan(-1);
+    expect(hintPos).toBeGreaterThan(confirmPos);
+    expect(ctaPos).toBeGreaterThan(hintPos);
+  });
+
+  test('finalized poll + confirmed guest: hint is NOT shown', () => {
+    const confirmedEv = { ...FINALIZED_POLL_EV, _guestRsvp: 'dabei' };
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(confirmedEv, 'evt1', { isConfirmedGuest: true });
+    expect(html).not.toContain("Wie geht's weiter?");
+  });
+
+  test('non-poll event + confirmed guest: hint is NOT shown', () => {
+    const fixedDateEv = { title: 'Party', creatorName: 'Bob', date: '2026-12-25', time: '20:00', _guestRsvp: 'dabei' };
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(fixedDateEv, 'evt1', { isConfirmedGuest: true });
+    expect(html).not.toContain("Wie geht's weiter?");
+  });
+
+  test('active poll + non-identified guest: hint is NOT shown', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(ACTIVE_POLL_EV, 'evt1'); // default: no isConfirmedGuest
+    expect(html).not.toContain("Wie geht's weiter?");
+  });
+
+});

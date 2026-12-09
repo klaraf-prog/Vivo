@@ -2978,7 +2978,11 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
       <div style="font-size:14px;font-weight:700;color:#1a5e30;margin-bottom:5px">${confirmMsg}</div>
       <div style="font-size:12px;color:var(--muted)">Du kannst deine Auswahl oben jederzeit ändern.</div>
     </div>` : '';
-    bottomPanel = confirmPanel + `<div class="invite-panel" style="text-align:center;padding:16px 15px;margin-top:4px">
+    const nextStepsHint = hasPoll ? `<div class="invite-panel" style="padding:14px 15px;margin-top:4px">
+      <div style="font-size:13px;font-weight:700;color:#183b28;margin-bottom:6px">Wie geht's weiter?</div>
+      <div style="font-size:13px;color:var(--muted);line-height:1.5">Sobald der endgültige Termin feststeht, informieren wir dich per E-Mail. Dann kannst du verbindlich zu- oder absagen und den Termin in deinen Kalender übernehmen.</div>
+    </div>` : '';
+    bottomPanel = confirmPanel + nextStepsHint + `<div class="invite-panel" style="text-align:center;padding:16px 15px;margin-top:4px">
       <div style="font-size:14px;font-weight:700;color:#1a5e30;margin-bottom:4px">Lust auf mehr Someday?</div>
       <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Plane deine eigenen Treffen und bring deine Freunde zusammen.</div>
       <button class="btn" onclick="_invitePickRegister('${esc(id)}')" style="width:100%">Kostenlos registrieren</button>
@@ -3957,8 +3961,15 @@ async function _handleInviteLink() {
     _startGuestPolling(eventId, token);
     set({ page: 'event', eventId });
   } else if (_isGuestSession) {
-    // Already a guest session for this or another event
+    // Guest session may be for a different event — re-sign-in so the Firebase ID
+    // token's grantedEvent claim matches the current event (server checks this for RSVP).
     _inviteGuestEventId = eventId;
+    if (data.customToken && _fbAuth) {
+      try {
+        await _fbAuth.signInWithCustomToken(data.customToken);
+        _isGuestSession = true;
+      } catch (e) { /* fall through — RSVP will fail server-side if token mismatches */ }
+    }
     _startGuestPolling(eventId, token);
     set({ page: 'event', eventId });
   } else {
