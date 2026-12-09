@@ -1849,6 +1849,36 @@ function _fbCalEntries() {
   }).filter(Boolean);
 }
 
+function _fbOpenGroupPlans() {
+  if (!_userData) return [];
+  const { events, userEvents, spaces, spaceEvents } = _userData;
+  if (!events || !userEvents) return [];
+  const eventSpaceName = {};
+  if (spaceEvents && spaces) {
+    Object.entries(spaceEvents).forEach(([spaceId, evts]) => {
+      const name = (spaces[spaceId] || {}).name;
+      if (!name) return;
+      Object.keys(evts || {}).forEach(evId => {
+        if (!eventSpaceName[evId]) eventSpaceName[evId] = name;
+      });
+    });
+  }
+  return Object.entries(userEvents).map(([id, status]) => {
+    const ev = events[id];
+    if (!ev || ev.cancelled) return null;
+    if (ev.date) return null;
+    if (!ev.poll || ev.poll.active !== true) return null;
+    return {
+      id,
+      title:     `${ev.emoji || ''} ${ev.title || ''}`.trim(),
+      owner:     eventSpaceName[id] || 'Privat',
+      _fbStatus: status,
+      _firebase: true,
+      _openPoll: true,
+    };
+  }).filter(Boolean);
+}
+
 function _pendingInvites() {
   if (!_userData) return [];
   const { invites, events, userEvents } = _userData;
@@ -2040,7 +2070,27 @@ function _authCalendar() {
           </div>`;
         }).join('');
 
-    return quoteBlock + agendaHtml;
+    const openPolls = _fbOpenGroupPlans();
+    let openPollsHtml = '';
+    if (openPolls.length) {
+      const openCards = openPolls.map(e => {
+        const [, fg] = owners[e.owner] || ['#f0f0f0', '#333'];
+        const ownerDot  = e.owner && e.owner !== 'Privat' ? `<span style="width:8px;height:8px;border-radius:50%;background:${fg};flex-shrink:0"></span>` : '';
+        const ownerHint = e.owner && e.owner !== 'Privat' ? ' · ' + esc(e.owner) : '';
+        return `<button onclick="openEvent('${esc(e.id)}')" style="display:flex;align-items:center;gap:10px;background:white;border:1px solid var(--line);border-left:3px solid ${fg};border-radius:12px;padding:10px 12px;margin-bottom:7px;text-align:left;width:100%;color:var(--dark)">
+          <div style="flex:1;min-width:0">
+            <div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.title)}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px">Termin offen · Abstimmung läuft${ownerHint}</div>
+          </div>
+          ${ownerDot}
+        </button>`;
+      }).join('');
+      openPollsHtml = `<div style="margin-bottom:14px">
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#f0a500;text-transform:uppercase;margin-bottom:6px">Offene Terminabstimmungen</div>
+        ${openCards}
+      </div>`;
+    }
+    return quoteBlock + openPollsHtml + agendaHtml;
   };
 
   // ── KALENDER (grid) ────────────────────────────────────────────
