@@ -19,6 +19,31 @@
 .space-compact-seg{flex-shrink:0;padding:8px 16px}
 .space-tab-root{flex:1;overflow:hidden;min-height:0}
 .space-events-panel{overflow-y:auto!important;padding:12px 16px 20px!important;height:100%!important;box-sizing:border-box!important}
+.invite-wrap{padding:14px 18px 20px;min-height:100dvh;display:flex;flex-direction:column;gap:12px}
+.invite-mini-hdr{display:flex;align-items:center;margin-bottom:4px}
+.invite-event-card{background:white;border:1px solid var(--line);border-radius:16px;padding:13px 15px}
+.invite-event-title{font-size:19px;font-weight:850;letter-spacing:-.55px;line-height:1.2;margin:0 0 3px}
+.invite-event-host{font-size:12px;color:var(--muted);margin:0 0 7px}
+.invite-event-desc{font-size:13px;color:var(--dark);line-height:1.4;margin:0 0 5px}
+.invite-event-meta{font-size:12px;color:var(--muted);margin:0 0 3px}
+.invite-sec-label{font-size:10px;font-weight:800;color:var(--muted);letter-spacing:1px;text-transform:uppercase;margin:0 0 7px}
+.invite-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.invite-tile{background:white;border:1.5px solid var(--line);border-radius:11px;padding:9px 6px;text-align:center;cursor:pointer;user-select:none;transition:border-color .15s,background .15s}
+.invite-tile.sel{background:#d9f7d9;border-color:#59d66a}
+.invite-tile-day{font-size:9px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:.5px;line-height:1.3}
+.invite-tile-date{font-size:13px;font-weight:800;line-height:1.3;margin:1px 0}
+.invite-tile-time{font-size:10px;color:var(--muted)}
+.invite-tile-votes{font-size:9px;color:#287e43;font-weight:700;margin-top:3px;min-height:11px}
+.invite-tile-chk{font-size:12px;font-weight:800;color:#1a5e30;min-height:14px;line-height:1.3}
+.invite-rsvp-row{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.invite-rsvp-btn{background:white;border:1.5px solid var(--line);border-radius:11px;padding:11px 6px;font-size:12px;font-weight:750;color:var(--dark);cursor:pointer;line-height:1.3}
+.invite-rsvp-btn.sel{background:#d9f7d9;border-color:#59d66a;color:#1a5e30}
+.invite-panel{background:white;border:1px solid var(--line);border-radius:16px;padding:13px 15px}
+.invite-panel-hint{font-size:12px;color:var(--muted);margin:0 0 10px}
+.invite-auth-pair{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:7px}
+.invite-no-acct{font-size:11px;color:var(--muted);text-align:center;margin:7px 0 0}
+.invite-guest-form{background:white;border:1px solid var(--line);border-radius:16px;padding:13px 15px}
+.invite-back-btn{border:0;background:none;color:var(--muted);font-size:13px;text-decoration:underline;cursor:pointer;padding:8px 0 0;display:block;text-align:center;width:100%}
 </style>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -266,6 +291,10 @@ let _guestEventData = null; // event data for guests arriving via invite link
 let _authReady   = false;
 let _pollEnabled = false;
 let _pollOptions = []; // [{date:'', time:''}]
+let _pendingRsvp = null; // 'dabei'|'vielleicht'|'nein' — pending for invite visitor before identity
+let _pendingPollVotes = new Set(); // optIds — pending poll votes for invite visitor
+let _pendingPollEventId = null; // eventId the pending votes belong to
+let _autoPendingEventId = null; // eventId to auto-execute pending action after auth return
 
 const DAILY_QUOTES = [
   "Gutes liegt vor dir.",
@@ -624,6 +653,14 @@ function _initFirebaseAuth() {
             const pe = JSON.parse(pendingEvent);
             if (pe && pe.eventId) {
               try { localStorage.setItem('vivo_invite_' + pe.eventId, pe.inviteToken || ''); } catch {}
+              const pendingRsvpStr = sessionStorage.getItem('someday_pending_rsvp');
+              const pendingVotesStr = sessionStorage.getItem('someday_pending_poll_votes');
+              sessionStorage.removeItem('someday_pending_rsvp');
+              sessionStorage.removeItem('someday_pending_poll_votes');
+              if (pendingRsvpStr) { _pendingRsvp = pendingRsvpStr; _autoPendingEventId = pe.eventId; }
+              if (pendingVotesStr) {
+                try { _pendingPollVotes = new Set(JSON.parse(pendingVotesStr)); _pendingPollEventId = pe.eventId; _autoPendingEventId = pe.eventId; } catch {}
+              }
               set({ page: 'event', eventId: pe.eventId });
             }
           }
@@ -1713,7 +1750,9 @@ window.render = function render() {
       ? ({ Discover: discovery, Calendar: calendar, Spaces: _authSpaces, Profile: _profileTab, Privacy: _privacyPage }[S.tab] || discovery)()
       : (pages[S.page] || discovery)();
   }
-  $('app').innerHTML = (_currentUser ? _header() : header()) + p + bottom()
+  const _hideShell = S.page === 'event' && S.eventId && !_isGuestSession && !!(_inviteChoice && _inviteChoice.eventId === S.eventId);
+  $('app').style.paddingBottom = _hideShell ? '0' : '';
+  $('app').innerHTML = (_hideShell ? '' : (_currentUser ? _header() : header())) + p + (_hideShell ? '' : bottom())
     + (S.page === 'home' && (S.tab === 'Calendar' || S.tab === 'Spaces')
       ? `<button class="createfloat" aria-label="${S.tab==='Spaces'?'Create group':'Create event'}" onclick="${S.tab==='Spaces'?'_openSpaceCreate()':"openCreate('personal')"}">+</button>` : '')
     + (S.sheet ? (S.sheet === 'save' ? saveSheet() : S.sheet === 'space-create' ? _spaceCreateSheet() : createSheet()) : '')
@@ -2759,6 +2798,101 @@ function _authSpaceInfo() {
   </div>`;
 }
 
+// ── Compact invite page helpers ───────────────────────────────────────────
+function _formatTileDate(dateStr) {
+  if (!dateStr) return { day: '', date: '' };
+  const d = new Date(dateStr + 'T12:00:00');
+  const days = ['So','Mo','Di','Mi','Do','Fr','Sa'];
+  return { day: days[d.getDay()], date: d.getDate() + '.' + (d.getMonth() + 1) + '.' };
+}
+
+function _setPendingRsvp(eventId, status) {
+  _pendingRsvp = (_pendingRsvp === status) ? null : status;
+  render();
+}
+
+function _togglePendingPollVote(eventId, optId) {
+  if (_pendingPollEventId !== eventId) { _pendingPollVotes = new Set(); _pendingPollEventId = eventId; }
+  if (_pendingPollVotes.has(optId)) _pendingPollVotes.delete(optId);
+  else _pendingPollVotes.add(optId);
+  render();
+}
+
+function _inviteEventPage(ev, id, { showGuestForm = false } = {}) {
+  const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
+  const pollVotes = (_pendingPollEventId === id) ? _pendingPollVotes : new Set();
+
+  const miniHdr = `<div class="invite-mini-hdr">
+    <span class="logo" style="font-size:22px">someday<span style="color:#54d86b">.</span></span>
+  </div>`;
+
+  const metaItems = [];
+  if (!hasPoll && ev.date) metaItems.push(`📅 ${esc(ev.date)}${ev.time ? ' · ' + esc(ev.time) : ''}`);
+  if (ev.location) metaItems.push(`📍 ${esc(ev.location)}`);
+
+  const eventCard = `<div class="invite-event-card">
+    <div class="invite-event-title">${esc(((ev.emoji || '') + ' ' + (ev.title || '')).trim())}</div>
+    <div class="invite-event-host">von ${esc(ev.creatorName || '')}</div>
+    ${ev.details ? `<div class="invite-event-desc">${esc(ev.details)}</div>` : ''}
+    ${metaItems.map(m => `<div class="invite-event-meta">${m}</div>`).join('')}
+  </div>`;
+
+  let selectionHtml = '';
+  if (hasPoll && ev.poll && ev.poll.options) {
+    const optList = Object.entries(ev.poll.options);
+    const tileHtml = optList.map(([optId, opt]) => {
+      const sel = pollVotes.has(optId);
+      const voteCount = opt.votes ? Object.keys(opt.votes).length : 0;
+      const dtParts = _formatTileDate(opt.date);
+      return `<div class="invite-tile${sel ? ' sel' : ''}" onclick="_togglePendingPollVote('${esc(id)}','${esc(optId)}')">
+        <div class="invite-tile-day">${dtParts.day}</div>
+        <div class="invite-tile-date">${dtParts.date}</div>
+        ${opt.time ? `<div class="invite-tile-time">${esc(opt.time)}</div>` : ''}
+        <div class="invite-tile-votes">${voteCount > 0 ? voteCount + (voteCount === 1 ? ' Stimme' : ' Stimmen') : ''}</div>
+        <div class="invite-tile-chk">${sel ? '✓' : ''}</div>
+      </div>`;
+    }).join('');
+    selectionHtml = `<div>
+      <div class="invite-sec-label">Wann passt dir?</div>
+      <div class="invite-tiles">${tileHtml}</div>
+    </div>`;
+  } else if (!hasPoll) {
+    const rsvpLabels = { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' };
+    const rsvpHtml = ['dabei', 'vielleicht', 'nein'].map(s =>
+      `<button class="invite-rsvp-btn${_pendingRsvp === s ? ' sel' : ''}" onclick="_setPendingRsvp('${esc(id)}','${s}')">${rsvpLabels[s]}</button>`
+    ).join('');
+    selectionHtml = `<div>
+      <div class="invite-sec-label">Nimmst du teil?</div>
+      <div class="invite-rsvp-row">${rsvpHtml}</div>
+    </div>`;
+  }
+
+  let bottomPanel = '';
+  if (showGuestForm) {
+    const confirmFn = hasPoll ? `_guestFormActivate('${esc(id)}')` : `_guestInlineRsvp('${esc(id)}',null)`;
+    bottomPanel = `<div class="invite-guest-form">
+      <div class="invite-sec-label" style="margin-bottom:10px">Deine Angaben</div>
+      <input id="guest-inline-name" class="field" type="text" placeholder="Dein Name" value="${esc(localStorage.getItem('vivo_poll_anon_name') || '')}" style="margin-bottom:8px">
+      <input id="guest-inline-email" class="field" type="email" placeholder="deine@email.de" value="${esc(localStorage.getItem('vivo_guest_email') || '')}">
+      <div id="guest-inline-err" style="color:#c0392b;font-size:13px;min-height:16px;margin-top:3px"></div>
+      <button class="btn full" style="margin-top:10px" onclick="${confirmFn}">Teilnahme bestätigen</button>
+      <button class="invite-back-btn" onclick="_inviteChangeParticipationType('${esc(id)}')">← Zurück</button>
+    </div>`;
+  } else {
+    bottomPanel = `<div class="invite-panel">
+      <div class="invite-panel-hint">Wie möchtest du teilnehmen?</div>
+      <button class="btn full" onclick="_invitePickGuest('${esc(id)}')">Als Gast fortfahren</button>
+      <div class="invite-auth-pair">
+        <button class="btn secondary" onclick="_invitePickLogin('${esc(id)}')">Anmelden</button>
+        <button class="btn secondary" onclick="_invitePickRegister('${esc(id)}')">Registrieren</button>
+      </div>
+      <div class="invite-no-acct">Kein Account notwendig.</div>
+    </div>`;
+  }
+
+  return `<div class="invite-wrap">${miniHdr}${eventCard}${selectionHtml}${bottomPanel}</div>`;
+}
+
 function _authEventPage() {
   const id = S.eventId;
   if (!id) return eventPage();
@@ -2787,6 +2921,21 @@ function _authEventPage() {
   const hasInviteChoice = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === id);
   const showChoicePanel = hasInviteChoice && !_inviteChoice.guestFormVisible;
   const showGuestForm   = hasInviteChoice && !!_inviteChoice.guestFormVisible;
+
+  if (hasInviteChoice) return _inviteEventPage(ev, id, { showGuestForm });
+
+  // Auto-execute pending RSVP/votes after auth return (login/register flow)
+  if (isRealSession && _autoPendingEventId === id) {
+    const autoRsvp = _pendingRsvp;
+    const autoVotes = (_pendingPollEventId === id) ? new Set(_pendingPollVotes) : new Set();
+    _pendingRsvp = null;
+    if (_pendingPollEventId === id) { _pendingPollVotes = new Set(); _pendingPollEventId = null; }
+    _autoPendingEventId = null;
+    setTimeout(() => {
+      if (autoRsvp) _rsvp(id, autoRsvp);
+      else autoVotes.forEach(optId => togglePollVote(id, optId));
+    }, 400);
+  }
   const myStatus = isGuest
     ? (guestEv && guestEv._guestRsvp !== null && guestEv._guestRsvp !== undefined
         ? guestEv._guestRsvp
@@ -3709,7 +3858,14 @@ function _invitePickGuest(eventId) {
 function _invitePickLogin(eventId) {
   const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
   if (!choice) return;
-  try { sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken })); } catch {}
+  try {
+    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken }));
+    if (_pendingRsvp) sessionStorage.setItem('someday_pending_rsvp', _pendingRsvp);
+    else sessionStorage.removeItem('someday_pending_rsvp');
+    if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0)
+      sessionStorage.setItem('someday_pending_poll_votes', JSON.stringify([..._pendingPollVotes]));
+    else sessionStorage.removeItem('someday_pending_poll_votes');
+  } catch {}
   _inviteChoice = null;
   set({ page: 'login' });
 }
@@ -3717,7 +3873,14 @@ function _invitePickLogin(eventId) {
 function _invitePickRegister(eventId) {
   const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
   if (!choice) return;
-  try { sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken })); } catch {}
+  try {
+    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken }));
+    if (_pendingRsvp) sessionStorage.setItem('someday_pending_rsvp', _pendingRsvp);
+    else sessionStorage.removeItem('someday_pending_rsvp');
+    if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0)
+      sessionStorage.setItem('someday_pending_poll_votes', JSON.stringify([..._pendingPollVotes]));
+    else sessionStorage.removeItem('someday_pending_poll_votes');
+  } catch {}
   _inviteChoice = null;
   set({ page: 'register' });
 }
@@ -3729,6 +3892,15 @@ function _inviteChangeParticipationType(eventId) {
 }
 
 async function _guestInlineRsvp(eventId, fbStatus) {
+  if (fbStatus === null) {
+    fbStatus = _pendingRsvp;
+    if (!fbStatus) {
+      const errEl = document.getElementById('guest-inline-err');
+      if (errEl) errEl.textContent = 'Bitte wähle eine Teilnahme-Option aus.';
+      return;
+    }
+    _pendingRsvp = null;
+  }
   const nameEl  = document.getElementById('guest-inline-name');
   const emailEl = document.getElementById('guest-inline-email');
   const errEl   = document.getElementById('guest-inline-err');
@@ -3803,6 +3975,11 @@ async function _guestFormActivate(eventId) {
     if (!r.ok) { const d = await r.json().catch(() => ({})); if (errEl) errEl.textContent = d.error || 'Fehler beim Speichern.'; return; }
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
   } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
+  if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0) {
+    const votesToCast = new Set(_pendingPollVotes);
+    _pendingPollVotes = new Set(); _pendingPollEventId = null;
+    votesToCast.forEach(optId => togglePollVote(eventId, optId));
+  }
   render();
 }
 
