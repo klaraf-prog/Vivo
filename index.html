@@ -31,10 +31,10 @@
 .invite-tile{background:white;border:1.5px solid var(--line);border-radius:11px;padding:9px 6px;text-align:center;cursor:pointer;user-select:none;transition:border-color .15s,background .15s}
 .invite-tile.sel{background:#d9f7d9;border-color:#59d66a}
 .invite-tile-day{font-size:9px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:.5px;line-height:1.3}
-.invite-tile-date{font-size:13px;font-weight:800;line-height:1.3;margin:1px 0}
-.invite-tile-time{font-size:10px;color:var(--muted)}
-.invite-tile-votes{font-size:9px;color:#287e43;font-weight:700;margin-top:3px;min-height:11px}
-.invite-tile-chk{font-size:12px;font-weight:800;color:#1a5e30;min-height:14px;line-height:1.3}
+.invite-tile-date{font-size:16px;font-weight:800;line-height:1.2;margin:1px 0}
+.invite-tile-time{font-size:12px;color:var(--dark);font-weight:600}
+.invite-tile-chk{font-size:13px;font-weight:800;color:#1a5e30;min-height:15px;line-height:1.3}
+.invite-tile-votes{font-size:9px;color:var(--muted);font-weight:600;margin-top:2px;min-height:11px}
 .invite-rsvp-row{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
 .invite-rsvp-btn{background:white;border:1.5px solid var(--line);border-radius:11px;padding:11px 6px;font-size:12px;font-weight:750;color:var(--dark);cursor:pointer;line-height:1.3}
 .invite-rsvp-btn.sel{background:#d9f7d9;border-color:#59d66a;color:#1a5e30}
@@ -295,6 +295,11 @@ let _pendingRsvp = null; // 'dabei'|'vielleicht'|'nein' — pending for invite v
 let _pendingPollVotes = new Set(); // optIds — pending poll votes for invite visitor
 let _pendingPollEventId = null; // eventId the pending votes belong to
 let _autoPendingEventId = null; // eventId to auto-execute pending action after auth return
+let _inviteGuestEventId = null; // eventId — compact layout continues after guest sign-in
+let _inviteSubmittedVotes = new Set(); // optIds just submitted by this guest
+let _inviteSubmittedEventId = null;
+let _inviteSubmittedRsvp = null;
+let _inviteSubmittedRsvpEventId = null;
 
 const DAILY_QUOTES = [
   "Gutes liegt vor dir.",
@@ -1690,7 +1695,7 @@ async function togglePollVote(eventId, optionId) {
       const res = await fetch('/.netlify/functions/poll-vote', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ eventId, optionId, inviteToken, guestId, guestName: name }),
+        body:    JSON.stringify({ eventId, optionId, inviteToken, guestId, guestName: name, guestEmail }),
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
@@ -1750,7 +1755,10 @@ window.render = function render() {
       ? ({ Discover: discovery, Calendar: calendar, Spaces: _authSpaces, Profile: _profileTab, Privacy: _privacyPage }[S.tab] || discovery)()
       : (pages[S.page] || discovery)();
   }
-  const _hideShell = S.page === 'event' && S.eventId && !_isGuestSession && !!(_inviteChoice && _inviteChoice.eventId === S.eventId);
+  const _hideShell = S.page === 'event' && S.eventId && (
+    (!_isGuestSession && _inviteChoice && _inviteChoice.eventId === S.eventId) ||
+    (_isGuestSession && _inviteGuestEventId === S.eventId)
+  );
   $('app').style.paddingBottom = _hideShell ? '0' : '';
   $('app').innerHTML = (_hideShell ? '' : (_currentUser ? _header() : header())) + p + (_hideShell ? '' : bottom())
     + (S.page === 'home' && (S.tab === 'Calendar' || S.tab === 'Spaces')
@@ -2818,9 +2826,27 @@ function _togglePendingPollVote(eventId, optId) {
   render();
 }
 
-function _inviteEventPage(ev, id, { showGuestForm = false } = {}) {
+function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = false } = {}) {
   const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
-  const pollVotes = (_pendingPollEventId === id) ? _pendingPollVotes : new Set();
+
+  // Determine votes/RSVP to display
+  let displayVotes, displayRsvp;
+  if (isConfirmedGuest) {
+    const guestId = getGuestId(id);
+    const confirmedVotes = new Set();
+    if (hasPoll && ev.poll && ev.poll.options) {
+      Object.entries(ev.poll.options).forEach(([optId, opt]) => {
+        if (opt.votes && opt.votes['g_' + guestId] != null) confirmedVotes.add(optId);
+      });
+    }
+    displayVotes = confirmedVotes.size > 0 ? confirmedVotes
+      : (_inviteSubmittedEventId === id ? _inviteSubmittedVotes : new Set());
+    displayRsvp = (ev._guestRsvp != null) ? ev._guestRsvp
+      : (_inviteSubmittedRsvpEventId === id ? _inviteSubmittedRsvp : null);
+  } else {
+    displayVotes = (_pendingPollEventId === id) ? _pendingPollVotes : new Set();
+    displayRsvp = _pendingRsvp;
+  }
 
   const miniHdr = `<div class="invite-mini-hdr">
     <span class="logo" style="font-size:22px">someday<span style="color:#54d86b">.</span></span>
@@ -2841,15 +2867,18 @@ function _inviteEventPage(ev, id, { showGuestForm = false } = {}) {
   if (hasPoll && ev.poll && ev.poll.options) {
     const optList = Object.entries(ev.poll.options);
     const tileHtml = optList.map(([optId, opt]) => {
-      const sel = pollVotes.has(optId);
+      const sel = displayVotes.has(optId);
       const voteCount = opt.votes ? Object.keys(opt.votes).length : 0;
       const dtParts = _formatTileDate(opt.date);
-      return `<div class="invite-tile${sel ? ' sel' : ''}" onclick="_togglePendingPollVote('${esc(id)}','${esc(optId)}')">
+      const tileClick = isConfirmedGuest
+        ? `togglePollVote('${esc(id)}','${esc(optId)}')`
+        : `_togglePendingPollVote('${esc(id)}','${esc(optId)}')`;
+      return `<div class="invite-tile${sel ? ' sel' : ''}" onclick="${tileClick}">
         <div class="invite-tile-day">${dtParts.day}</div>
         <div class="invite-tile-date">${dtParts.date}</div>
         ${opt.time ? `<div class="invite-tile-time">${esc(opt.time)}</div>` : ''}
-        <div class="invite-tile-votes">${voteCount > 0 ? voteCount + (voteCount === 1 ? ' Stimme' : ' Stimmen') : ''}</div>
         <div class="invite-tile-chk">${sel ? '✓' : ''}</div>
+        <div class="invite-tile-votes">${voteCount > 0 ? voteCount + (voteCount === 1 ? ' Stimme' : ' Stimmen') : ''}</div>
       </div>`;
     }).join('');
     selectionHtml = `<div>
@@ -2858,9 +2887,12 @@ function _inviteEventPage(ev, id, { showGuestForm = false } = {}) {
     </div>`;
   } else if (!hasPoll) {
     const rsvpLabels = { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' };
-    const rsvpHtml = ['dabei', 'vielleicht', 'nein'].map(s =>
-      `<button class="invite-rsvp-btn${_pendingRsvp === s ? ' sel' : ''}" onclick="_setPendingRsvp('${esc(id)}','${s}')">${rsvpLabels[s]}</button>`
-    ).join('');
+    const rsvpHtml = ['dabei', 'vielleicht', 'nein'].map(s => {
+      const btnClick = isConfirmedGuest
+        ? `_rsvp('${esc(id)}','${s}')`
+        : `_setPendingRsvp('${esc(id)}','${s}')`;
+      return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}">${rsvpLabels[s]}</button>`;
+    }).join('');
     selectionHtml = `<div>
       <div class="invite-sec-label">Nimmst du teil?</div>
       <div class="invite-rsvp-row">${rsvpHtml}</div>
@@ -2868,7 +2900,15 @@ function _inviteEventPage(ev, id, { showGuestForm = false } = {}) {
   }
 
   let bottomPanel = '';
-  if (showGuestForm) {
+  if (isConfirmedGuest) {
+    const rsvpMsgs = { dabei: 'Deine Zusage wurde gespeichert.', vielleicht: 'Deine Antwort wurde gespeichert.', nein: 'Deine Absage wurde gespeichert.' };
+    const confirmMsg = hasPoll ? 'Deine Abstimmung wurde gespeichert.' : (rsvpMsgs[displayRsvp] || 'Deine Antwort wurde gespeichert.');
+    bottomPanel = `<div class="invite-panel" style="text-align:center;padding:18px 15px">
+      <div style="font-size:24px;margin-bottom:6px">✓</div>
+      <div style="font-size:14px;font-weight:700;color:#1a5e30;margin-bottom:5px">${confirmMsg}</div>
+      <div style="font-size:12px;color:var(--muted)">Du kannst deine Auswahl oben jederzeit ändern.</div>
+    </div>`;
+  } else if (showGuestForm) {
     const confirmFn = hasPoll ? `_guestFormActivate('${esc(id)}')` : `_guestInlineRsvp('${esc(id)}',null)`;
     bottomPanel = `<div class="invite-guest-form">
       <div class="invite-sec-label" style="margin-bottom:10px">Deine Angaben</div>
@@ -2923,6 +2963,7 @@ function _authEventPage() {
   const showGuestForm   = hasInviteChoice && !!_inviteChoice.guestFormVisible;
 
   if (hasInviteChoice) return _inviteEventPage(ev, id, { showGuestForm });
+  if (isGuest && _inviteGuestEventId === id) return _inviteEventPage(ev, id, { isConfirmedGuest: true });
 
   // Auto-execute pending RSVP/votes after auth return (login/register flow)
   if (isRealSession && _autoPendingEventId === id) {
@@ -3838,9 +3879,22 @@ async function _handleInviteLink() {
     set({ page: 'event', eventId });
   } else if (_isGuestSession) {
     // Already a guest session for this or another event
+    _inviteGuestEventId = eventId;
     _startGuestPolling(eventId, token);
     set({ page: 'event', eventId });
   } else {
+    // Check if this guest already identified on this device — auto-sign-in
+    const gpAlreadySaved = (() => { try { return !!localStorage.getItem('vivo_gp_saved_' + eventId); } catch { return false; } })();
+    if (gpAlreadySaved && data.customToken && _fbAuth) {
+      try {
+        await _fbAuth.signInWithCustomToken(data.customToken);
+        _isGuestSession = true;
+        _inviteGuestEventId = eventId;
+        _startGuestPolling(eventId, token);
+        set({ page: 'event', eventId });
+        return;
+      } catch (e) { /* fall through to normal flow */ }
+    }
     // Not logged in: store choice context, show event with choice panel
     _inviteChoice = { eventId, inviteToken: token, customToken: data.customToken };
     _startGuestPolling(eventId, token);
@@ -3936,6 +3990,9 @@ async function _guestInlineRsvp(eventId, fbStatus) {
     localStorage.setItem('vivo_guest_email', email);
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
   } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
+  _inviteGuestEventId = eventId;
+  _inviteSubmittedRsvp = fbStatus;
+  _inviteSubmittedRsvpEventId = eventId;
   _rsvpCheckGuestIdentity(eventId, fbStatus);
 }
 
@@ -3975,7 +4032,10 @@ async function _guestFormActivate(eventId) {
     if (!r.ok) { const d = await r.json().catch(() => ({})); if (errEl) errEl.textContent = d.error || 'Fehler beim Speichern.'; return; }
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
   } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
+  _inviteGuestEventId = eventId;
   if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0) {
+    _inviteSubmittedVotes = new Set(_pendingPollVotes);
+    _inviteSubmittedEventId = eventId;
     const votesToCast = new Set(_pendingPollVotes);
     _pendingPollVotes = new Set(); _pendingPollEventId = null;
     votesToCast.forEach(optId => togglePollVote(eventId, optId));
