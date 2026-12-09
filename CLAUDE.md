@@ -210,6 +210,50 @@ now catches any future recurrence.
 
 ---
 
+## Event Lifecycle — Invite Link Rendering
+
+**Binding rule (do not change without owner approval):**
+
+The invite link (`/?e=<eventId>&t=<token>`) must reflect the current server-side
+event state on every load. `_inviteEventPage()` in `index.html` is responsible
+for rendering the correct UI based on the event's RTDB fields.
+
+### State machine
+
+| State            | RTDB fields                                              | Invite UI shown                              |
+|------------------|----------------------------------------------------------|----------------------------------------------|
+| Active poll      | `poll.active = true`                                     | Poll tiles ("Wann passt dir?")               |
+| Finalized poll   | `poll.active = false`, `poll.confirmedOption = <id>`, `date`/`time` set | "🗓 Der Termin steht fest" card, RSVP buttons |
+| Fixed-date event | No `poll` field, or `poll.active = false` with no `confirmedOption` | RSVP buttons ("Nimmst du teil?")             |
+| Cancelled        | `cancelled = true`                                       | Cancellation banner, no interaction          |
+
+### Personalized RSVP nudge (finalized poll only)
+
+Shown above the RSVP buttons, before the guest RSVPs:
+
+| Case | Condition | Nudge |
+|------|-----------|-------|
+| A | Guest/user voted for the winning option | "💚 Gute Nachrichten! Dieser Termin hat dir bei der Abstimmung gepasst…" |
+| B | Guest/user voted, but NOT for the winning option | "Der gemeinsame Termin steht fest. Vielleicht klappt es bei dir ja doch?" |
+| C | No prior vote, or identity not reliably known | No nudge |
+
+Nudge disappears once RSVP is submitted. No auto-pre-selection of RSVP.
+Poll votes remain in RTDB after finalization (for nudge computation).
+
+### Key implementation notes
+
+- `isPollActive`, `isPollFinalized`, `isCancelled` derived from `ev.poll.active`,
+  `ev.poll.confirmedOption`, `ev.cancelled` at the top of `_inviteEventPage()`.
+- `hasPoll = isPollActive` (NOT `isPollActive || isPollFinalized` — that was the bug).
+- For finalized polls with a confirmed guest who hasn't RSVPed yet, no
+  confirmation `bottomPanel` is shown; they interact with the RSVP buttons above.
+- `poll-confirm.js` does NOT auto-convert guest votes to RSVPs; guests must RSVP
+  explicitly after finalization.
+- Tests in `tests/frontend-invite-lifecycle.test.js` cover all state transitions
+  and nudge cases.
+
+---
+
 ## Commit Message Format
 
 ```

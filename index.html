@@ -2834,7 +2834,10 @@ function _togglePendingPollVote(eventId, optId) {
 }
 
 function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = false } = {}) {
-  const hasPoll = !!(ev.poll && (ev.poll.active || ev.poll.confirmedOption));
+  const isCancelled = !!ev.cancelled;
+  const isPollActive = !!(ev.poll && ev.poll.active);
+  const isPollFinalized = !!(ev.poll && !ev.poll.active && ev.poll.confirmedOption);
+  const hasPoll = isPollActive;
 
   // Determine votes/RSVP to display
   let displayVotes, displayRsvp;
@@ -2860,7 +2863,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
   </div>`;
 
   const metaItems = [];
-  if (!hasPoll && ev.date) metaItems.push(`📅 ${esc(ev.date)}${ev.time ? ' · ' + esc(ev.time) : ''}`);
+  if (!hasPoll && !isPollFinalized && ev.date) metaItems.push(`📅 ${esc(ev.date)}${ev.time ? ' · ' + esc(ev.time) : ''}`);
   if (ev.location) metaItems.push(`📍 ${esc(ev.location)}`);
 
   const eventCard = `<div class="invite-event-card">
@@ -2892,6 +2895,49 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
       <div class="invite-sec-label">Wann passt dir?</div>
       <div class="invite-tiles">${tileHtml}</div>
     </div>`;
+  } else if (isPollFinalized) {
+    const confirmedOptId = ev.poll.confirmedOption;
+    const confirmedOpt = ev.poll.options && ev.poll.options[confirmedOptId];
+    const confirmedDate = (confirmedOpt && confirmedOpt.date) || ev.date;
+    const confirmedTime = (confirmedOpt && confirmedOpt.time) || ev.time || null;
+    const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
+    const gCalUrl = confirmedDate ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.details || null) : null;
+    const calButtons = confirmedDate ? `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <button class="btn secondary" style="font-size:13px;padding:7px 13px" onclick="_downloadICSForEvent('${esc(id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">📥 ICS</button>
+      ${gCalUrl ? `<a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer" class="btn secondary" style="font-size:13px;padding:7px 13px;text-decoration:none;display:inline-block">📅 Google Kalender</a>` : ''}
+    </div>` : '';
+    const rsvpSubmitted = isConfirmedGuest && displayRsvp != null;
+    let nudgeHtml = '';
+    if (!rsvpSubmitted && confirmedOpt) {
+      const authVoterKey = (_currentUser && !_isGuestSession) ? _currentUser.uid : null;
+      const guestVoterKey = 'g_' + getGuestId(id);
+      const voterKey = authVoterKey || guestVoterKey;
+      const votedForWinner = !!(confirmedOpt.votes && confirmedOpt.votes[voterKey]);
+      const votedForAny = !votedForWinner && Object.values(ev.poll.options || {}).some(o => o.votes && o.votes[voterKey]);
+      if (votedForWinner) {
+        nudgeHtml = `<div style="background:#e8f8ed;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:#1a5e30">💚 Gute Nachrichten! Dieser Termin hat dir bei der Abstimmung gepasst. Passt er dir immer noch?</div>`;
+      } else if (votedForAny) {
+        nudgeHtml = `<div style="background:#f4f4f7;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:#444">Der gemeinsame Termin steht fest. Vielleicht klappt es bei dir ja doch?</div>`;
+      }
+    }
+    const rsvpLabels = { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' };
+    const rsvpHtml = ['dabei', 'vielleicht', 'nein'].map(s => {
+      const btnClick = isConfirmedGuest
+        ? `_rsvp('${esc(id)}','${s}')`
+        : `_setPendingRsvp('${esc(id)}','${s}')`;
+      return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}">${rsvpLabels[s]}</button>`;
+    }).join('');
+    selectionHtml = `<div>
+      <div class="invite-panel" style="padding:13px 15px;margin-bottom:4px">
+        <div class="invite-sec-label" style="color:#1a5e30;margin-bottom:4px">🗓 Der Termin steht fest</div>
+        <div style="font-size:17px;font-weight:800;color:#183b28">${_fmtPollDate(confirmedDate, confirmedTime)}</div>
+        ${calButtons}
+      </div>
+      <div>${nudgeHtml}
+        <div class="invite-sec-label">Bist du dabei?</div>
+        <div class="invite-rsvp-row">${rsvpHtml}</div>
+      </div>
+    </div>`;
   } else if (!hasPoll) {
     const rsvpLabels = { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' };
     const rsvpHtml = ['dabei', 'vielleicht', 'nein'].map(s => {
@@ -2907,7 +2953,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
   }
 
   let bottomPanel = '';
-  if (isConfirmedGuest) {
+  if (isConfirmedGuest && (!isPollFinalized || displayRsvp != null)) {
     const rsvpMsgs = { dabei: 'Deine Zusage wurde gespeichert.', vielleicht: 'Deine Antwort wurde gespeichert.', nein: 'Deine Absage wurde gespeichert.' };
     const confirmMsg = hasPoll ? 'Deine Abstimmung wurde gespeichert.' : (rsvpMsgs[displayRsvp] || 'Deine Antwort wurde gespeichert.');
     bottomPanel = `<div class="invite-panel" style="text-align:center;padding:18px 15px">
@@ -2937,6 +2983,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
     </div>`;
   }
 
+  if (isCancelled) return `<div class="invite-wrap">${miniHdr}${eventCard}<div class="invite-panel" style="text-align:center;padding:24px 15px"><div style="font-size:28px;margin-bottom:8px">✕</div><div style="font-size:15px;font-weight:700;color:#c0392b;margin-bottom:4px">Dieser Termin wurde abgesagt.</div><div style="font-size:13px;color:var(--muted)">Abstimmungen und Zusagen sind nicht mehr möglich.</div></div></div>`;
   return `<div class="invite-wrap">${miniHdr}${eventCard}${selectionHtml}${bottomPanel}</div>`;
 }
 
