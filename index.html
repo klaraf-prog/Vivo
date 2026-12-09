@@ -2309,7 +2309,24 @@ async function _rsvp(eventId, fbStatus, guestName, inviteToken) {
   const prevStatus = _userData && _userData.userEvents ? _userData.userEvents[eventId] : undefined;
   if (_userData && _userData.userEvents) _userData.userEvents[eventId] = fbStatus;
   render();
-  if (!_currentUser) { _rsvpInFlight.delete(eventId); return; }
+  if (!_currentUser) {
+    const ct = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice.customToken : null;
+    if (ct && _fbAuth) {
+      try {
+        await _fbAuth.signInWithCustomToken(ct);
+        _isGuestSession = true;
+        _inviteGuestEventId = eventId;
+        _inviteChoice = null;
+      } catch (e) {
+        _rsvpInFlight.delete(eventId);
+        _showToast('Verbindung unterbrochen. Bitte lade die Seite neu.', true);
+        return;
+      }
+    } else {
+      _rsvpInFlight.delete(eventId);
+      return;
+    }
+  }
   try {
     const token = await _currentUser.getIdToken();
     const body  = { eventId, status: fbStatus };
@@ -2902,7 +2919,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
     const confirmedTime = (confirmedOpt && confirmedOpt.time) || ev.time || null;
     const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
     const gCalUrl = confirmedDate ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.details || null) : null;
-    const calButtons = confirmedDate ? `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+    const calButtons = confirmedDate ? `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
       <button class="btn secondary" style="font-size:13px;padding:7px 13px" onclick="_downloadICSForEvent('${esc(id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">📥 ICS</button>
       ${gCalUrl ? `<a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer" class="btn secondary" style="font-size:13px;padding:7px 13px;text-decoration:none;display:inline-block">📅 Google Kalender</a>` : ''}
     </div>` : '';
@@ -2931,12 +2948,12 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
       <div class="invite-panel" style="padding:13px 15px;margin-bottom:4px">
         <div class="invite-sec-label" style="color:#1a5e30;margin-bottom:4px">🗓 Der Termin steht fest</div>
         <div style="font-size:17px;font-weight:800;color:#183b28">${_fmtPollDate(confirmedDate, confirmedTime)}</div>
-        ${calButtons}
       </div>
       <div>${nudgeHtml}
         <div class="invite-sec-label">Bist du dabei?</div>
         <div class="invite-rsvp-row">${rsvpHtml}</div>
       </div>
+      ${calButtons}
     </div>`;
   } else if (!hasPoll) {
     const rsvpLabels = { dabei: '✓ Zusagen', vielleicht: 'Vielleicht', nein: '✗ Absagen' };
@@ -2953,13 +2970,19 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
   }
 
   let bottomPanel = '';
-  if (isConfirmedGuest && (!isPollFinalized || displayRsvp != null)) {
+  if (isConfirmedGuest) {
     const rsvpMsgs = { dabei: 'Deine Zusage wurde gespeichert.', vielleicht: 'Deine Antwort wurde gespeichert.', nein: 'Deine Absage wurde gespeichert.' };
     const confirmMsg = hasPoll ? 'Deine Abstimmung wurde gespeichert.' : (rsvpMsgs[displayRsvp] || 'Deine Antwort wurde gespeichert.');
-    bottomPanel = `<div class="invite-panel" style="text-align:center;padding:18px 15px">
+    const confirmPanel = (!isPollFinalized || displayRsvp != null) ? `<div class="invite-panel" style="text-align:center;padding:18px 15px">
       <div style="font-size:24px;margin-bottom:6px">✓</div>
       <div style="font-size:14px;font-weight:700;color:#1a5e30;margin-bottom:5px">${confirmMsg}</div>
       <div style="font-size:12px;color:var(--muted)">Du kannst deine Auswahl oben jederzeit ändern.</div>
+    </div>` : '';
+    bottomPanel = confirmPanel + `<div class="invite-panel" style="text-align:center;padding:16px 15px;margin-top:4px">
+      <div style="font-size:14px;font-weight:700;color:#1a5e30;margin-bottom:4px">Lust auf mehr Someday?</div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">Plane deine eigenen Treffen und bring deine Freunde zusammen.</div>
+      <button class="btn" onclick="_invitePickRegister('${esc(id)}')" style="width:100%">Kostenlos registrieren</button>
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">Deine Teilnahme ist auch ohne Account möglich.</div>
     </div>`;
   } else if (showGuestForm) {
     const confirmFn = hasPoll ? `_guestFormActivate('${esc(id)}')` : `_guestInlineRsvp('${esc(id)}',null)`;
@@ -3015,7 +3038,9 @@ function _authEventPage() {
   const hasInviteChoice = !isRealSession && !isGuest && !!(_inviteChoice && _inviteChoice.eventId === id);
   const showChoicePanel = hasInviteChoice && !_inviteChoice.guestFormVisible;
   const showGuestForm   = hasInviteChoice && !!_inviteChoice.guestFormVisible;
+  const gpRestored = !isRealSession && (() => { try { return !!localStorage.getItem('vivo_gp_saved_' + id); } catch { return false; } })();
 
+  if (gpRestored) return _inviteEventPage(ev, id, { isConfirmedGuest: true });
   if (hasInviteChoice) return _inviteEventPage(ev, id, { showGuestForm });
   if (isGuest && _inviteGuestEventId === id) return _inviteEventPage(ev, id, { isConfirmedGuest: true });
 
@@ -3940,14 +3965,17 @@ async function _handleInviteLink() {
     // Check if this guest already identified on this device — auto-sign-in
     const gpAlreadySaved = (() => { try { return !!localStorage.getItem('vivo_gp_saved_' + eventId); } catch { return false; } })();
     if (gpAlreadySaved && data.customToken && _fbAuth) {
+      _inviteGuestEventId = eventId;
       try {
         await _fbAuth.signInWithCustomToken(data.customToken);
         _isGuestSession = true;
-        _inviteGuestEventId = eventId;
         _startGuestPolling(eventId, token);
         set({ page: 'event', eventId });
         return;
-      } catch (e) { /* fall through to normal flow */ }
+      } catch (e) {
+        _inviteGuestEventId = null;
+        /* fall through to normal flow */
+      }
     }
     // Not logged in: store choice context, show event with choice panel
     _inviteChoice = { eventId, inviteToken: token, customToken: data.customToken };

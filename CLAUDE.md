@@ -240,17 +240,63 @@ Shown above the RSVP buttons, before the guest RSVPs:
 Nudge disappears once RSVP is submitted. No auto-pre-selection of RSVP.
 Poll votes remain in RTDB after finalization (for nudge computation).
 
+### Visual hierarchy for finalized poll (binding order, do not reorder)
+
+1. Event title and host (`eventCard`)
+2. "🗓 Der Termin steht fest" card with date/time only
+3. Personalized nudge (Cases A/B — before RSVP)
+4. "Bist du dabei?" + RSVP buttons (Zusagen/Vielleicht/Absagen)
+5. Calendar integration (ICS + Google Calendar) — MUST be BELOW RSVP buttons
+6. RSVP confirmation panel (after RSVP submitted) + registration CTA
+
+### Registration CTA for identified guests (`isConfirmedGuest: true`)
+
+Shown below the RSVP section for all confirmed guests instead of the identity
+panel ("Als Gast fortfahren", "Anmelden", "Registrieren"). Text:
+- "Lust auf mehr Someday?"
+- "Plane deine eigenen Treffen und bring deine Freunde zusammen."
+- Button: "Kostenlos registrieren"
+- Fine print: "Deine Teilnahme ist auch ohne Account möglich."
+
+New visitors (no prior identification on this device) still see the identity
+panel unchanged.
+
+### Guest session restoration (`_handleInviteLink` + `_authEventPage`)
+
+A returning guest's identity must survive the poll → finalized transition and
+page reloads without re-entry of name/email.
+
+**Two-layer protection:**
+
+1. **Race-condition guard** (`_handleInviteLink`): `_inviteGuestEventId` is
+   pre-set to `eventId` BEFORE `signInWithCustomToken` starts. This prevents
+   an intermediate render (triggered by `onAuthStateChanged` mid-sign-in) from
+   showing the identity panel while Firebase auth is in flight.
+   On sign-in failure, `_inviteGuestEventId` is reset to `null`.
+
+2. **localStorage fallback** (`_authEventPage`): `gpRestored` checks
+   `vivo_gp_saved_<eventId>` before `hasInviteChoice`. If that key exists
+   (set when the guest successfully identified), `isConfirmedGuest: true` is
+   used even if Firebase auth failed. This covers sign-in failure edge cases
+   without loosening authentication.
+
+**RSVP re-auth in `_rsvp`**: if `_currentUser` is null but `_inviteChoice`
+holds a `customToken`, a fresh `signInWithCustomToken` is attempted before the
+RSVP request. On failure, a toast "Verbindung unterbrochen" is shown.
+A saved vote alone is NOT used as authentication proof — Firebase auth is
+always required before submitting an RSVP.
+
 ### Key implementation notes
 
 - `isPollActive`, `isPollFinalized`, `isCancelled` derived from `ev.poll.active`,
   `ev.poll.confirmedOption`, `ev.cancelled` at the top of `_inviteEventPage()`.
 - `hasPoll = isPollActive` (NOT `isPollActive || isPollFinalized` — that was the bug).
-- For finalized polls with a confirmed guest who hasn't RSVPed yet, no
-  confirmation `bottomPanel` is shown; they interact with the RSVP buttons above.
+- For finalized polls with a confirmed guest who hasn't RSVPed yet, `confirmPanel`
+  is empty but the registration CTA still shows.
 - `poll-confirm.js` does NOT auto-convert guest votes to RSVPs; guests must RSVP
   explicitly after finalization.
-- Tests in `tests/frontend-invite-lifecycle.test.js` cover all state transitions
-  and nudge cases.
+- Tests in `tests/frontend-invite-lifecycle.test.js` cover all state transitions,
+  nudge cases, visual hierarchy, and registration CTA logic.
 
 ---
 

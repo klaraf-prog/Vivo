@@ -316,4 +316,79 @@ describe('_inviteEventPage – confirmed guest on finalized poll', () => {
     expect(html).toMatch(/invite-rsvp-btn\s+sel[^"]*"[^>]*>Vielleicht/);
   });
 
+  test('confirmed guest sees registration CTA, not identity panel', () => {
+    const confirmedEv = { ...FINALIZED_POLL_EV, _guestRsvp: null };
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(confirmedEv, 'evt1', { isConfirmedGuest: true });
+    expect(html).toContain('Lust auf mehr Someday?');
+    expect(html).toContain('Kostenlos registrieren');
+    expect(html).toContain('Deine Teilnahme ist auch ohne Account');
+    expect(html).not.toContain('Wie möchtest du teilnehmen?');
+    expect(html).not.toContain('Als Gast fortfahren');
+  });
+
+  test('confirmed guest with RSVP: shows both confirmation and registration CTA', () => {
+    const confirmedEv = { ...FINALIZED_POLL_EV, _guestRsvp: 'dabei' };
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(confirmedEv, 'evt1', { isConfirmedGuest: true });
+    expect(html).toContain('Deine Zusage wurde gespeichert');
+    expect(html).toContain('Lust auf mehr Someday?');
+  });
+
+  test('new visitor (identity panel): identity options shown, no registration CTA', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(FINALIZED_POLL_EV, 'evt1'); // default: no isConfirmedGuest
+    expect(html).toContain('Wie möchtest du teilnehmen?');
+    expect(html).toContain('Als Gast fortfahren');
+    expect(html).not.toContain('Lust auf mehr Someday?');
+  });
+
+});
+
+describe('_inviteEventPage – visual hierarchy (calendar after RSVP)', () => {
+
+  test('finalized poll: calendar buttons appear AFTER RSVP row', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(FINALIZED_POLL_EV, 'evt1');
+    const rsvpPos = html.indexOf('invite-rsvp-row');
+    const calPos  = html.indexOf('ICS');
+    expect(rsvpPos).toBeGreaterThan(-1);
+    expect(calPos).toBeGreaterThan(-1);
+    expect(calPos).toBeGreaterThan(rsvpPos);
+  });
+
+  test('finalized poll: calendar buttons NOT inside the "Der Termin steht fest" card', () => {
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(FINALIZED_POLL_EV, 'evt1');
+    // Find the closing tag of the confirmed-date card, then verify ICS comes after
+    const cardEnd = html.indexOf('183b28');  // color unique to the confirmed date text
+    const icsPos  = html.indexOf('ICS');
+    expect(icsPos).toBeGreaterThan(cardEnd);
+  });
+
+  test('confirmed guest: personalized nudge appears before RSVP buttons', () => {
+    const ev = {
+      ...FINALIZED_POLL_EV,
+      poll: {
+        ...FINALIZED_POLL_EV.poll,
+        options: {
+          opt1: { date: '2026-12-20', time: '18:00', votes: { 'g_gid1': true } },
+          opt2: { date: '2026-12-21', time: '19:00', votes: {} },
+        },
+      },
+    };
+    const ctx = makeContext();
+    const fn  = buildFn(ctx);
+    const html = fn(ev, 'evt1', { isConfirmedGuest: true });
+    const nudgePos = html.indexOf('Gute Nachrichten');
+    const rsvpPos  = html.indexOf('invite-rsvp-row');
+    expect(nudgePos).toBeGreaterThan(-1);
+    expect(nudgePos).toBeLessThan(rsvpPos);
+  });
+
 });
