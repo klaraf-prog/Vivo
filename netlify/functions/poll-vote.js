@@ -90,7 +90,15 @@ exports.handler = async (event) => {
     await voteRef.remove();
     return json(200, { ok: true, voted: false, voterKey });
   } else {
-    await voteRef.set(voteValue);
+    // Authenticated users: atomic multi-path write includes userEvents for calendar visibility
+    if (!voterKey.startsWith('g_')) {
+      const ueSnap = await db.ref(`userEvents/${voterKey}/${eventId}`).once('value');
+      const paths = { [`events/${eventId}/poll/options/${optionId}/votes/${voterKey}`]: voteValue };
+      if (!ueSnap.exists()) paths[`userEvents/${voterKey}/${eventId}`] = 'invited';
+      await db.ref().update(paths);
+    } else {
+      await voteRef.set(voteValue);
+    }
 
     // Send one-time vote confirmation email to guests (idempotent per voterKey).
     // Flag is set only after a successful send to avoid permanently blocking retries.

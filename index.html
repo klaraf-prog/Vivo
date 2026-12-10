@@ -673,7 +673,7 @@ function _initFirebaseAuth() {
           }
         } catch {}
         // Retry any pending guest migrations from previous sessions
-        setTimeout(() => _retryGuestMigrations(user).catch(() => {}), 2000);
+        setTimeout(() => _retryPendingMigrations(user).catch(() => {}), 2000);
       }
     });
   } catch (e) {
@@ -4183,9 +4183,9 @@ function _inviteGuestRegister(eventId) {
 }
 
 // Attempts to migrate guest participation to the currently-signed-in user account.
-// Called silently after login — shows a toast only on a 409 conflict, never on success.
-// Local guest credentials are intentionally NOT deleted after migration; the server
-// enforces idempotency via the guestMigrations marker.
+// Only called from the explicit guest-to-account flow (someday_pending_event path).
+// Writes a UID-bound pending marker so only the initiating user can retry on failure.
+// Deletes local guest credentials only after the server confirms complete migration.
 async function _tryGuestMigration(eventId, user) {
   if (!user || _isGuestSession) return;
   let guestId, guestSecret;
@@ -4194,6 +4194,10 @@ async function _tryGuestMigration(eventId, user) {
     guestSecret = localStorage.getItem('vivo_guest_secret_' + eventId);
   } catch { return; }
   if (!guestId || !guestSecret) return;
+
+  // Bind this migration attempt to the current user's UID to prevent cross-user
+  // assignment on shared devices. Only this UID may retry if the request fails.
+  try { localStorage.setItem('vivo_migrate_pending_' + eventId, user.uid); } catch {}
 
   let token;
   try { token = await user.getIdToken(); } catch { return; }
@@ -4205,40 +4209,62 @@ async function _tryGuestMigration(eventId, user) {
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ eventId, guestId, guestSecret }),
     });
-  } catch { return; } // network error — credentials kept for next retry
+  } catch { return; } // network error — keep credentials and pending marker for retry
 
   if (res.status === 409) {
     _showToast('Diese Abstimmung wurde bereits einem anderen Account zugeordnet.');
+    // Credentials belong to a different account — clear all local guest state
+    try { localStorage.removeItem('vivo_guest_' + eventId); } catch {}
+    try { localStorage.removeItem('vivo_guest_secret_' + eventId); } catch {}
+    try { localStorage.removeItem('vivo_migrate_pending_' + eventId); } catch {}
     return;
   }
 
   if (res.ok) {
-    // Reload user data so the event appears in the calendar view
-    try {
-      const freshToken = await user.getIdToken(true);
-      const r2 = await fetch('/.netlify/functions/user-data', {
-        headers: { 'Authorization': `Bearer ${freshToken}` },
-      });
-      if (r2.ok) { _userData = await r2.json(); render(); }
-    } catch {}
+    const data = await res.json().catch(() => ({}));
+    if (data.ok) {
+      // Server confirmed migration is complete — safe to delete local credentials
+      try { localStorage.removeItem('vivo_guest_' + eventId); } catch {}
+      try { localStorage.removeItem('vivo_guest_secret_' + eventId); } catch {}
+      try { localStorage.removeItem('vivo_migrate_pending_' + eventId); } catch {}
+      // Reload user data so the event appears in the calendar view
+      try {
+        const freshToken = await user.getIdToken(true);
+        const r2 = await fetch('/.netlify/functions/user-data', {
+          headers: { 'Authorization': `Bearer ${freshToken}` },
+        });
+        if (r2.ok) { _userData = await r2.json(); render(); }
+      } catch {}
+    }
   }
+  // On other server errors (4xx/5xx): keep credentials and pending marker for retry
 }
 
-// Scans localStorage for any stored guest credentials and retries migration for
-// events not yet present in userEvents. Called once per login after user data loads.
-async function _retryGuestMigrations(user) {
+// Retries pending guest migrations started by the current user in a previous session.
+// Only processes entries where the stored UID matches the current user — this prevents
+// guest data on a shared device from being assigned to a different account.
+// No broad localStorage scan; only checks UID-bound vivo_migrate_pending_* markers.
+async function _retryPendingMigrations(user) {
   if (!user || _isGuestSession) return;
   const keys = [];
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('vivo_guest_') && !k.includes('_secret_')) keys.push(k);
+      if (k && k.startsWith('vivo_migrate_pending_')) keys.push(k);
     }
   } catch { return; }
   for (const k of keys) {
-    const eventId = k.slice('vivo_guest_'.length);
+    const eventId = k.slice('vivo_migrate_pending_'.length);
     if (!eventId) continue;
-    if (_userData && _userData.userEvents && _userData.userEvents[eventId]) continue;
+    // Only retry if this user initiated the migration
+    let storedUid;
+    try { storedUid = localStorage.getItem(k); } catch { continue; }
+    if (storedUid !== user.uid) continue;
+    // Skip if already successfully migrated (event visible in userEvents)
+    if (_userData && _userData.userEvents && _userData.userEvents[eventId]) {
+      try { localStorage.removeItem(k); } catch {} // clean up stale pending marker
+      continue;
+    }
     try { await _tryGuestMigration(eventId, user); } catch {}
   }
 }

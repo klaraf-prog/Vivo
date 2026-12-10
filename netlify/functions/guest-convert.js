@@ -59,37 +59,45 @@ exports.handler = async (event) => {
   if (!evSnap.exists()) return json(404, { error: 'Event not found' });
 
   // Idempotency: check migration marker BEFORE guestSecret so retries work
-  // even after the guestSecret record has been removed
+  // even after the guestSecret record has been removed.
+  // Distinguishes completed migrations (completed: true) from interrupted ones.
   const migSnap = await db.ref(`guestMigrations/${eventId}/${guestId}`).once('value');
+  let incompleteRetry = false;
   if (migSnap.exists()) {
     const mig = migSnap.val();
-    if (mig && mig.uid === uid) return json(200, { ok: true, alreadyMigrated: true });
-    return json(409, { error: 'Guest identity already migrated to a different account' });
+    if (!mig || mig.uid !== uid) {
+      return json(409, { error: 'Guest identity already migrated to a different account' });
+    }
+    if (mig.completed) return json(200, { ok: true, alreadyMigrated: true });
+    // Marker claimed by this user but data transfer was not completed — retry
+    incompleteRetry = true;
   }
 
-  // Verify guestSecret hash (only reached if not already migrated)
-  const secretHash = crypto.createHash('sha256').update(guestSecret).digest('hex');
-  const secretSnap = await db.ref(`guestSecrets/${eventId}/${guestId}`).once('value');
-  if (!secretSnap.exists()) return json(403, { error: 'Access denied — guest identity not registered' });
-  const stored = secretSnap.val();
-  if (!stored || stored.hash !== secretHash) return json(403, { error: 'Access denied' });
+  if (!incompleteRetry) {
+    // Verify guestSecret hash (only reached on first attempt, not retries)
+    const secretHash = crypto.createHash('sha256').update(guestSecret).digest('hex');
+    const secretSnap = await db.ref(`guestSecrets/${eventId}/${guestId}`).once('value');
+    if (!secretSnap.exists()) return json(403, { error: 'Access denied — guest identity not registered' });
+    const stored = secretSnap.val();
+    if (!stored || stored.hash !== secretHash) return json(403, { error: 'Access denied' });
 
-  // Atomic concurrency: claim migration slot via transaction (prevents double migration)
-  let txResult;
-  try {
-    txResult = await db.ref(`guestMigrations/${eventId}/${guestId}`).transaction(current => {
-      if (current === null) return { uid, ts: Date.now() };
-      return; // abort — another request already claimed this slot
-    });
-  } catch {
-    return json(503, { error: 'Service temporarily unavailable' });
-  }
+    // Atomic concurrency: claim migration slot via transaction (prevents double migration)
+    let txResult;
+    try {
+      txResult = await db.ref(`guestMigrations/${eventId}/${guestId}`).transaction(current => {
+        if (current === null) return { uid, ts: Date.now() };
+        return; // abort — another request already claimed this slot
+      });
+    } catch {
+      return json(503, { error: 'Service temporarily unavailable' });
+    }
 
-  if (!txResult.committed) {
-    // Another concurrent request won the transaction
-    const existing = txResult.snapshot ? txResult.snapshot.val() : null;
-    if (existing && existing.uid === uid) return json(200, { ok: true, alreadyMigrated: true });
-    return json(409, { error: 'Guest identity already migrated to a different account' });
+    if (!txResult.committed) {
+      // Another concurrent request won the transaction
+      const existing = txResult.snapshot ? txResult.snapshot.val() : null;
+      if (existing && existing.uid === uid) return json(200, { ok: true, alreadyMigrated: true });
+      return json(409, { error: 'Guest identity already migrated to a different account' });
+    }
   }
 
   const ev = evSnap.val();
@@ -175,6 +183,9 @@ exports.handler = async (event) => {
   update[`guestRsvps/${eventId}/${guestId}`]     = null;
   update[`events/${eventId}/rsvps/r_${guestId}`] = null;
   update[`guestProfiles/${eventId}/${guestId}`]  = null;
+
+  // Mark migration as fully completed atomically with the data transfer
+  update[`guestMigrations/${eventId}/${guestId}/completed`] = true;
 
   await db.ref().update(update);
 

@@ -72,6 +72,7 @@ beforeEach(() => {
   mockPushKey.mockReturnValue({ key: 'pushkey_x1' });
   mockInitializeApp.mockReset().mockReturnValue({ auth: mockAuth_, database: mockDatabase });
   // Default transaction: commits (no existing marker)
+  mockTransaction.mockReset();
   mockTransaction.mockImplementation(async (updateFn) => {
     updateFn(null); // call it to simulate the Firebase runtime
     return {
@@ -216,11 +217,11 @@ test('GM5 event not found → 404', async () => {
 
 // ── GM6: idempotency — same uid ────────────────────────────────────────────────
 
-test('GM6a already migrated same uid → 200 alreadyMigrated', async () => {
+test('GM6a already migrated same uid (completed: true) → 200 alreadyMigrated', async () => {
   mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
   mockOnceMap = {
     'events/ev1':                          snap({ title: 'T' }),
-    ['guestMigrations/ev1/' + GID]:        snap({ uid: 'u1', ts: 1000 }),
+    ['guestMigrations/ev1/' + GID]:        snap({ uid: 'u1', ts: 1000, completed: true }),
   };
   const { handler } = load();
   const r = await handler(makeReq({ eventId: 'ev1', guestId: GID, guestSecret: GSECRET }));
@@ -231,17 +232,18 @@ test('GM6a already migrated same uid → 200 alreadyMigrated', async () => {
   expect(mockRootUpdate).not.toHaveBeenCalled();
 });
 
-test('GM6b idempotency survives guestSecret deletion — marker checked before secret', async () => {
+test('GM6b completed migration survives guestSecret deletion — marker checked before secret', async () => {
   mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
   mockOnceMap = {
     'events/ev1':                    snap({ title: 'T' }),
-    ['guestMigrations/ev1/' + GID]:  snap({ uid: 'u1', ts: 1000 }),
+    ['guestMigrations/ev1/' + GID]:  snap({ uid: 'u1', ts: 1000, completed: true }),
     // guestSecrets deliberately absent — but migration should still return alreadyMigrated
   };
   const { handler } = load();
   const r = await handler(makeReq({ eventId: 'ev1', guestId: GID, guestSecret: GSECRET }));
   expect(r.statusCode).toBe(200);
   expect(JSON.parse(r.body).alreadyMigrated).toBe(true);
+  expect(mockRootUpdate).not.toHaveBeenCalled();
 });
 
 // ── GM7: idempotency — different uid ──────────────────────────────────────────
@@ -510,4 +512,71 @@ test('GM18 studioAdminUsers path never written', async () => {
   [...readPaths, ...writePaths].forEach(p => {
     expect(p).not.toMatch(/studioAdminUsers/);
   });
+});
+
+// ── GM19: completed flag written atomically with data transfer ────────────────
+
+test('GM19 happy path writes completed: true in multi-path update', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
+  mockOnceMap = baseMap();
+
+  const { handler } = load();
+  const r = await handler(makeReq({ eventId: 'ev1', guestId: GID, guestSecret: GSECRET }));
+  expect(r.statusCode).toBe(200);
+
+  expect(mockRootUpdate).toHaveBeenCalled();
+  const written = mockRootUpdate.mock.calls[0][0];
+  expect(written['guestMigrations/ev1/' + GID + '/completed']).toBe(true);
+});
+
+// ── GM20: incomplete migration retry (completed: false) ───────────────────────
+
+test('GM20a incomplete migration (completed: false) → data transfer retried, 200 ok', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
+  mockOnceMap = {
+    ...baseMap(),
+    ['guestMigrations/ev1/' + GID]: snap({ uid: 'u1', ts: 1000, completed: false }),
+  };
+
+  const { handler } = load();
+  const r = await handler(makeReq({ eventId: 'ev1', guestId: GID, guestSecret: GSECRET }));
+  expect(r.statusCode).toBe(200);
+
+  const body = JSON.parse(r.body);
+  expect(body.ok).toBe(true);
+  expect(body.alreadyMigrated).toBe(false);
+  // Data transfer must have happened
+  expect(mockRootUpdate).toHaveBeenCalled();
+});
+
+test('GM20b incomplete retry skips secret check and transaction', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
+  // guestSecrets absent — secret check would fail on first attempt, but retry skips it
+  const mapWithoutSecret = {
+    ...baseMap(),
+    ['guestMigrations/ev1/' + GID]: snap({ uid: 'u1', ts: 1000, completed: false }),
+    ['guestSecrets/ev1/' + GID]:    snap(null), // secret deleted, still retries
+  };
+  mockOnceMap = mapWithoutSecret;
+
+  const { handler } = load();
+  const r = await handler(makeReq({ eventId: 'ev1', guestId: GID, guestSecret: GSECRET }));
+  expect(r.statusCode).toBe(200);
+  expect(JSON.parse(r.body).ok).toBe(true);
+  // Transaction must NOT have been called on a retry
+  expect(mockTransaction).not.toHaveBeenCalled();
+});
+
+test('GM20c incomplete retry writes completed: true in update', async () => {
+  mockVerifyIdToken.mockResolvedValue({ uid: 'u1' });
+  mockOnceMap = {
+    ...baseMap(),
+    ['guestMigrations/ev1/' + GID]: snap({ uid: 'u1', ts: 1000, completed: false }),
+  };
+
+  const { handler } = load();
+  await handler(makeReq({ eventId: 'ev1', guestId: GID, guestSecret: GSECRET }));
+
+  const written = mockRootUpdate.mock.calls[0][0];
+  expect(written['guestMigrations/ev1/' + GID + '/completed']).toBe(true);
 });
