@@ -90,12 +90,14 @@ exports.handler = async (event) => {
     await voteRef.remove();
     return json(200, { ok: true, voted: false, voterKey });
   } else {
-    // Authenticated users: atomic multi-path write includes userEvents for calendar visibility
+    // Authenticated users: write vote, then conditionally initialize userEvents for calendar visibility.
+    // The transaction on userEvents prevents overwriting a concurrent RSVP write.
     if (!voterKey.startsWith('g_')) {
-      const ueSnap = await db.ref(`userEvents/${voterKey}/${eventId}`).once('value');
-      const paths = { [`events/${eventId}/poll/options/${optionId}/votes/${voterKey}`]: voteValue };
-      if (!ueSnap.exists()) paths[`userEvents/${voterKey}/${eventId}`] = 'invited';
-      await db.ref().update(paths);
+      await voteRef.set(voteValue);
+      await db.ref(`userEvents/${voterKey}/${eventId}`).transaction(current => {
+        if (current === null) return 'invited';
+        return; // abort — existing RSVP status preserved
+      });
     } else {
       await voteRef.set(voteValue);
     }

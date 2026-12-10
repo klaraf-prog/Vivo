@@ -668,7 +668,9 @@ function _initFirebaseAuth() {
                 try { _pendingPollVotes = new Set(JSON.parse(pendingVotesStr)); _pendingPollEventId = pe.eventId; _autoPendingEventId = pe.eventId; } catch {}
               }
               set({ page: 'event', eventId: pe.eventId });
-              _tryGuestMigration(pe.eventId, user).catch(() => {});
+              if (_checkPendingGuestMatch(pe)) {
+                _tryGuestMigration(pe.eventId, user).catch(() => {});
+              }
             }
           }
         } catch {}
@@ -4133,7 +4135,10 @@ function _invitePickLogin(eventId) {
   const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
   if (!choice) return;
   try {
-    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken }));
+    sessionStorage.setItem('someday_pending_event', JSON.stringify({
+      eventId, inviteToken: choice.inviteToken,
+      pendingGuestId: (() => { try { return localStorage.getItem('vivo_guest_' + eventId); } catch { return null; } })(),
+    }));
     if (_pendingRsvp) sessionStorage.setItem('someday_pending_rsvp', _pendingRsvp);
     else sessionStorage.removeItem('someday_pending_rsvp');
     if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0)
@@ -4149,7 +4154,10 @@ function _invitePickRegister(eventId) {
   const choice = _inviteChoice && _inviteChoice.eventId === eventId ? _inviteChoice : null;
   if (!choice) return;
   try {
-    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken: choice.inviteToken }));
+    sessionStorage.setItem('someday_pending_event', JSON.stringify({
+      eventId, inviteToken: choice.inviteToken,
+      pendingGuestId: (() => { try { return localStorage.getItem('vivo_guest_' + eventId); } catch { return null; } })(),
+    }));
     if (_pendingRsvp) sessionStorage.setItem('someday_pending_rsvp', _pendingRsvp);
     else sessionStorage.removeItem('someday_pending_rsvp');
     if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0)
@@ -4166,7 +4174,8 @@ function _invitePickRegister(eventId) {
 function _inviteGuestRegister(eventId) {
   try {
     const inviteToken = (() => { try { return localStorage.getItem('vivo_invite_' + eventId) || ''; } catch { return ''; } })();
-    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken }));
+    const pendingGuestId = (() => { try { return localStorage.getItem('vivo_guest_' + eventId); } catch { return null; } })();
+    sessionStorage.setItem('someday_pending_event', JSON.stringify({ eventId, inviteToken, pendingGuestId }));
     sessionStorage.removeItem('someday_pending_rsvp');
     sessionStorage.removeItem('someday_pending_poll_votes');
   } catch {}
@@ -4180,6 +4189,17 @@ function _inviteGuestRegister(eventId) {
   } else {
     nav('Profile');
   }
+}
+
+// Returns true if the guest credentials currently in localStorage match what was
+// stored in the pending-event record when the user clicked "Register" or "Sign in".
+// Prevents a later login in the same browser tab from triggering migration of
+// credentials that belong to a different visitor.
+function _checkPendingGuestMatch(pe) {
+  if (!pe || !pe.pendingGuestId) return true; // no guard stored (legacy entry or non-guest flow)
+  let currentGuestId = null;
+  try { currentGuestId = localStorage.getItem('vivo_guest_' + pe.eventId); } catch {}
+  return currentGuestId === pe.pendingGuestId;
 }
 
 // Attempts to migrate guest participation to the currently-signed-in user account.

@@ -95,8 +95,36 @@ exports.handler = async (event) => {
     if (!txResult.committed) {
       // Another concurrent request won the transaction
       const existing = txResult.snapshot ? txResult.snapshot.val() : null;
-      if (existing && existing.uid === uid) return json(200, { ok: true, alreadyMigrated: true });
+      if (existing && existing.uid === uid) {
+        // Same account won: only treat as done if the winning request fully completed
+        if (existing.completed) return json(200, { ok: true, alreadyMigrated: true });
+        // Migration is still in-flight: tell client to retain credentials and retry later
+        return json(202, { pending: true });
+      }
       return json(409, { error: 'Guest identity already migrated to a different account' });
+    }
+  }
+
+  if (incompleteRetry) {
+    // Serialize concurrent retries using a transaction on the migration marker.
+    // Prevents two open tabs from simultaneously entering the data transfer and
+    // generating duplicate RSVP entries with different push keys.
+    let retryTx;
+    try {
+      const nowTs = Date.now();
+      retryTx = await db.ref(`guestMigrations/${eventId}/${guestId}`).transaction(current => {
+        if (!current || current.uid !== uid) return; // abort
+        if (current.completed) return;              // abort — another retry already finished
+        if (current.retrying && (nowTs - current.retrying) < 60000) return; // abort — another active
+        return { ...current, retrying: nowTs };     // claim exclusive retry right
+      });
+    } catch {
+      return json(503, { error: 'Service temporarily unavailable' });
+    }
+    if (!retryTx.committed) {
+      const ex = retryTx.snapshot ? retryTx.snapshot.val() : null;
+      if (ex && ex.uid === uid && ex.completed) return json(200, { ok: true, alreadyMigrated: true });
+      return json(503, { error: 'Migration in progress; retry later', retryAfter: 60 });
     }
   }
 
@@ -184,8 +212,10 @@ exports.handler = async (event) => {
   update[`events/${eventId}/rsvps/r_${guestId}`] = null;
   update[`guestProfiles/${eventId}/${guestId}`]  = null;
 
-  // Mark migration as fully completed atomically with the data transfer
+  // Mark migration as fully completed atomically with the data transfer.
+  // Also clear any retrying lock so the marker is clean after success.
   update[`guestMigrations/${eventId}/${guestId}/completed`] = true;
+  update[`guestMigrations/${eventId}/${guestId}/retrying`]  = null;
 
   await db.ref().update(update);
 

@@ -2,10 +2,11 @@
 // Tests for calendar visibility: poll-vote.js writes userEvents for authenticated users.
 //
 // PVC0: module loads
-// PVC1: authenticated new vote → userEvents/${uid}/${eventId} = 'invited' set atomically
-// PVC2: authenticated vote with existing RSVP → userEvents not overwritten
-// PVC3: authenticated vote toggle off (remove) → userEvents not changed
-// PVC4: guest vote → no userEvents change
+// PVC1: authenticated new vote → voteRef.set() + transaction initializes userEvents to 'invited'
+// PVC2: authenticated vote with existing RSVP → transaction aborts, userEvents not overwritten
+// PVC3: authenticated vote toggle off (remove) → no set, no transaction, no userEvents change
+// PVC4: guest vote → no userEvents change and no transaction
+// PVC5: transaction updateFn preserves existing RSVP (race-condition guard)
 
 const { initAdmin, json } = require('../netlify/functions/_studio-shared');
 
@@ -15,18 +16,20 @@ const mockVerifyUserToken = jest.fn();
 const mockRootUpdate      = jest.fn().mockResolvedValue();
 const mockSet             = jest.fn().mockResolvedValue();
 const mockRemove          = jest.fn().mockResolvedValue();
+const mockTransaction     = jest.fn().mockResolvedValue({ committed: true });
 
 let mockOnceMap = {};
 
 const mockRef = jest.fn((path) => ({
-  once:   jest.fn().mockImplementation(async () => {
+  once:        jest.fn().mockImplementation(async () => {
     const snap = mockOnceMap[path];
     if (snap) return snap;
     return { val: () => null, exists: () => false };
   }),
-  set:    mockSet,
-  remove: mockRemove,
-  update: mockRootUpdate,
+  set:         mockSet,
+  remove:      mockRemove,
+  update:      mockRootUpdate,
+  transaction: mockTransaction,
 }));
 
 const mockDatabase      = jest.fn(() => ({ ref: mockRef }));
@@ -64,6 +67,7 @@ beforeEach(() => {
   mockRootUpdate.mockReset().mockResolvedValue();
   mockSet.mockReset().mockResolvedValue();
   mockRemove.mockReset().mockResolvedValue();
+  mockTransaction.mockReset().mockResolvedValue({ committed: true });
   mockRef.mockClear();
   mockOnceMap = {};
   mockInitializeApp.mockReset().mockReturnValue({ auth: mockAuth_, database: mockDatabase });
@@ -112,13 +116,12 @@ test('PVC0 module loads without SyntaxError', () => {
 
 // ── PVC1: authenticated new vote → userEvents set ─────────────────────────────
 
-test('PVC1 authenticated new vote sets userEvents to invited when not present', async () => {
+test('PVC1 authenticated new vote calls set() for the vote and transaction for userEvents', async () => {
   mockVerifyUserToken.mockResolvedValue({ decoded: { uid: 'u1' }, errorStatus: null, errorCode: null });
   mockOnceMap = {
     'events/ev1':              snap(EV),
     'invites/u1/ev1':          snap(true),
     'events/ev1/poll/options/opt1/votes/u1': snap(null), // no prior vote
-    'userEvents/u1/ev1':       snap(null),               // no prior userEvents
   };
 
   const { handler } = load();
@@ -126,33 +129,32 @@ test('PVC1 authenticated new vote sets userEvents to invited when not present', 
   expect(r.statusCode).toBe(200);
   expect(JSON.parse(r.body).voted).toBe(true);
 
-  // multi-path update must include both vote and userEvents
-  expect(mockRootUpdate).toHaveBeenCalled();
-  const paths = mockRootUpdate.mock.calls[0][0];
-  expect(paths['events/ev1/poll/options/opt1/votes/u1']).toBe(true);
-  expect(paths['userEvents/u1/ev1']).toBe('invited');
+  // vote written via set()
+  expect(mockSet).toHaveBeenCalledWith(true);
+  // userEvents initialized via transaction (not rootUpdate)
+  expect(mockTransaction).toHaveBeenCalledTimes(1);
+  expect(mockRootUpdate).not.toHaveBeenCalled();
 });
 
 // ── PVC2: authenticated vote with existing RSVP → userEvents not overwritten ──
 
-test('PVC2 authenticated vote does not overwrite existing RSVP in userEvents', async () => {
+test('PVC2 authenticated vote with existing RSVP calls transaction which aborts (preserves status)', async () => {
   mockVerifyUserToken.mockResolvedValue({ decoded: { uid: 'u1' }, errorStatus: null, errorCode: null });
   mockOnceMap = {
     'events/ev1':              snap(EV),
     'invites/u1/ev1':          snap(true),
     'events/ev1/poll/options/opt1/votes/u1': snap(null),
-    'userEvents/u1/ev1':       snap('dabei'), // already has RSVP
   };
 
   const { handler } = load();
   const r = await handler(makeAuthReq({ eventId: 'ev1', optionId: 'opt1' }));
   expect(r.statusCode).toBe(200);
 
-  expect(mockRootUpdate).toHaveBeenCalled();
-  const paths = mockRootUpdate.mock.calls[0][0];
-  expect(paths['events/ev1/poll/options/opt1/votes/u1']).toBe(true);
-  // userEvents must NOT be in the update (already set)
-  expect(paths['userEvents/u1/ev1']).toBeUndefined();
+  // vote written via set()
+  expect(mockSet).toHaveBeenCalledWith(true);
+  // transaction still runs but updateFn would abort for existing status (covered in PVC5)
+  expect(mockTransaction).toHaveBeenCalledTimes(1);
+  expect(mockRootUpdate).not.toHaveBeenCalled();
 });
 
 // ── PVC3: authenticated vote toggle off → userEvents not changed ───────────────
@@ -170,15 +172,16 @@ test('PVC3 authenticated vote removal does not touch userEvents', async () => {
   expect(r.statusCode).toBe(200);
   expect(JSON.parse(r.body).voted).toBe(false);
 
-  // Vote toggle-off uses remove(), not multi-path update
+  // Vote toggle-off uses remove() — no set, no transaction, no rootUpdate
   expect(mockRemove).toHaveBeenCalled();
-  // rootUpdate must NOT have been called (no userEvents write)
+  expect(mockSet).not.toHaveBeenCalled();
+  expect(mockTransaction).not.toHaveBeenCalled();
   expect(mockRootUpdate).not.toHaveBeenCalled();
 });
 
 // ── PVC4: guest vote → no userEvents change ────────────────────────────────────
 
-test('PVC4 guest vote does not write userEvents', async () => {
+test('PVC4 guest vote does not write userEvents and does not run a transaction', async () => {
   mockOnceMap = {
     'events/ev1':              snap(EV),
     'inviteTokens/ev1':        snap('tok1'),
@@ -193,8 +196,38 @@ test('PVC4 guest vote does not write userEvents', async () => {
   expect(r.statusCode).toBe(200);
   expect(JSON.parse(r.body).voted).toBe(true);
 
-  // Guest path uses voteRef.set(), no rootUpdate
+  // Guest path uses voteRef.set() — no rootUpdate, no transaction
   expect(mockSet).toHaveBeenCalled();
-  // rootUpdate must NOT have been called (guests don't get userEvents)
   expect(mockRootUpdate).not.toHaveBeenCalled();
+  expect(mockTransaction).not.toHaveBeenCalled();
+});
+
+// ── PVC5: transaction updateFn preserves existing RSVP (race-condition guard) ──
+
+test('PVC5 transaction updateFn initializes null to invited but aborts for any existing RSVP status', async () => {
+  mockVerifyUserToken.mockResolvedValue({ decoded: { uid: 'u1' }, errorStatus: null, errorCode: null });
+  mockOnceMap = {
+    'events/ev1':              snap(EV),
+    'invites/u1/ev1':          snap(true),
+    'events/ev1/poll/options/opt1/votes/u1': snap(null),
+  };
+
+  let capturedUpdateFn;
+  mockTransaction.mockImplementation(async (updateFn) => {
+    capturedUpdateFn = updateFn;
+    return { committed: true };
+  });
+
+  const { handler } = load();
+  const r = await handler(makeAuthReq({ eventId: 'ev1', optionId: 'opt1' }));
+  expect(r.statusCode).toBe(200);
+
+  expect(capturedUpdateFn).toBeDefined();
+  // null → initialize to 'invited' (no prior entry)
+  expect(capturedUpdateFn(null)).toBe('invited');
+  // any real RSVP status → abort (return undefined), preserving the concurrent write
+  expect(capturedUpdateFn('dabei')).toBeUndefined();
+  expect(capturedUpdateFn('vielleicht')).toBeUndefined();
+  expect(capturedUpdateFn('nein')).toBeUndefined();
+  expect(capturedUpdateFn('invited')).toBeUndefined(); // even existing 'invited' is not re-written
 });

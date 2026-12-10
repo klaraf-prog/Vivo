@@ -1,6 +1,7 @@
 'use strict';
 // Frontend regression tests for the guest migration retry logic in index.html.
-// Tests _tryGuestMigration and _retryPendingMigrations in a vm sandbox.
+// Tests _tryGuestMigration, _retryPendingMigrations, _checkPendingGuestMatch,
+// and _inviteGuestRegister in a vm sandbox.
 //
 // FMR0: functions extract without error
 // FMR1: _tryGuestMigration sets UID-bound pending marker before fetch
@@ -10,6 +11,11 @@
 // FMR5: _retryPendingMigrations skips event when stored UID != current user UID
 // FMR6: _retryPendingMigrations calls _tryGuestMigration when UID matches
 // FMR7: _retryPendingMigrations cleans up stale pending marker when event in userEvents
+// FMR8: 202 {pending:true} response → credentials kept, pending marker kept
+// FMR9: _checkPendingGuestMatch returns true when pendingGuestId matches localStorage
+// FMR10: _checkPendingGuestMatch returns false when pendingGuestId differs (shared-device guard)
+// FMR11: _checkPendingGuestMatch returns true when pendingGuestId absent (legacy / non-guest)
+// FMR12: _inviteGuestRegister stores pendingGuestId in someday_pending_event
 
 const fs   = require('fs');
 const path = require('path');
@@ -255,4 +261,123 @@ test('FMR7 _retryPendingMigrations removes stale pending marker when event alrea
   expect(tryMigMock).not.toHaveBeenCalled();
   // Stale marker must be removed
   expect(lsMock.removeItem).toHaveBeenCalledWith('vivo_migrate_pending_ev1');
+});
+
+// ── FMR8: 202 {pending:true} → credentials retained ──────────────────────────
+// Simulates the scenario where a first migration request won the transaction but
+// hadn't yet written completed:true when this request arrived (Fix 1).
+// The client must receive a 202, keep ALL credentials, and keep the pending marker.
+
+test('FMR8 _tryGuestMigration retains credentials and pending marker on 202 {pending:true}', async () => {
+  const { ctx, lsMock } = makeContext();
+  lsMock._data['vivo_guest_ev1']        = 'guestid1';
+  lsMock._data['vivo_guest_secret_ev1'] = 'aabbccddaabbccddaabbccddaabbccdd';
+  lsMock.getItem.mockImplementation((k) =>
+    Object.prototype.hasOwnProperty.call(lsMock._data, k) ? lsMock._data[k] : null
+  );
+
+  // Server signals "migration in-flight, retry later" (Fix 1 response path)
+  ctx.fetch = jest.fn().mockResolvedValue({
+    status: 202,
+    ok: true,
+    json: async () => ({ pending: true }),
+  });
+
+  const fnCode = extractFn(HTML, 'async function _tryGuestMigration(');
+  const fn = runFn(fnCode, ctx);
+  const user = { uid: 'uid_a', getIdToken: jest.fn().mockResolvedValue('tok') };
+  await fn('ev1', user);
+
+  // Credentials must NOT be removed (migration not confirmed)
+  const removedKeys = lsMock.removeItem.mock.calls.map(([k]) => k);
+  expect(removedKeys).not.toContain('vivo_guest_ev1');
+  expect(removedKeys).not.toContain('vivo_guest_secret_ev1');
+  // UID-bound pending marker must remain so a future retry is possible
+  expect(removedKeys).not.toContain('vivo_migrate_pending_ev1');
+});
+
+// ── FMR9–FMR11: _checkPendingGuestMatch ───────────────────────────────────────
+
+function extractCheckFn(html) {
+  return extractFn(html, 'function _checkPendingGuestMatch(');
+}
+
+test('FMR9 _checkPendingGuestMatch returns true when pendingGuestId matches localStorage', () => {
+  const { ctx, lsMock } = makeContext();
+  lsMock._data['vivo_guest_ev1'] = 'guestid1';
+  lsMock.getItem.mockImplementation((k) =>
+    Object.prototype.hasOwnProperty.call(lsMock._data, k) ? lsMock._data[k] : null
+  );
+
+  const fnCode = extractCheckFn(HTML);
+  const fn = runFn(fnCode, ctx);
+  const pe = { eventId: 'ev1', pendingGuestId: 'guestid1' };
+  expect(fn(pe)).toBe(true);
+});
+
+test('FMR10 _checkPendingGuestMatch returns false when pendingGuestId differs from localStorage (shared-device guard)', () => {
+  const { ctx, lsMock } = makeContext();
+  // Current localStorage has a DIFFERENT guest (new visitor on same device)
+  lsMock._data['vivo_guest_ev1'] = 'guestid_OTHER';
+  lsMock.getItem.mockImplementation((k) =>
+    Object.prototype.hasOwnProperty.call(lsMock._data, k) ? lsMock._data[k] : null
+  );
+
+  const fnCode = extractCheckFn(HTML);
+  const fn = runFn(fnCode, ctx);
+  // pendingGuestId was set when user_A clicked register, but device now shows user_B's id
+  const pe = { eventId: 'ev1', pendingGuestId: 'guestid_A' };
+  expect(fn(pe)).toBe(false);
+});
+
+test('FMR11 _checkPendingGuestMatch returns true when pendingGuestId absent (legacy entry or non-guest flow)', () => {
+  const { ctx } = makeContext();
+
+  const fnCode = extractCheckFn(HTML);
+  const fn = runFn(fnCode, ctx);
+
+  // Legacy: no pendingGuestId stored
+  expect(fn({ eventId: 'ev1' })).toBe(true);
+  // No pe at all
+  expect(fn(null)).toBe(true);
+  expect(fn(undefined)).toBe(true);
+});
+
+// ── FMR12: _inviteGuestRegister stores pendingGuestId ─────────────────────────
+// Verifies that the registration CTA stores the CURRENT guest ID in
+// someday_pending_event so the shared-device guard has the right reference value.
+
+test('FMR12 _inviteGuestRegister stores pendingGuestId in someday_pending_event', () => {
+  const { ctx, lsMock } = makeContext();
+  lsMock._data['vivo_invite_ev1'] = 'invTok1';
+  lsMock._data['vivo_guest_ev1']  = 'guestid1';
+  lsMock.getItem.mockImplementation((k) =>
+    Object.prototype.hasOwnProperty.call(lsMock._data, k) ? lsMock._data[k] : null
+  );
+
+  const sessionData = {};
+  ctx.sessionStorage = {
+    setItem: jest.fn((k, v) => { sessionData[k] = v; }),
+    getItem: jest.fn((k) => sessionData[k] ?? null),
+    removeItem: jest.fn(),
+  };
+  ctx.nav = jest.fn();
+  ctx._fbAuth = null;
+  ctx._pendingRsvp = null;
+  ctx._pendingPollEventId = null;
+  ctx._pendingPollVotes = new Set();
+  ctx._inviteChoice = null;
+  ctx.window = {};
+
+  const fnCode = extractFn(HTML, 'function _inviteGuestRegister(');
+  const fn = runFn(fnCode, ctx);
+  fn('ev1');
+
+  expect(ctx.sessionStorage.setItem).toHaveBeenCalledWith(
+    'someday_pending_event',
+    expect.any(String)
+  );
+  const stored = JSON.parse(sessionData['someday_pending_event']);
+  expect(stored.eventId).toBe('ev1');
+  expect(stored.pendingGuestId).toBe('guestid1');
 });
