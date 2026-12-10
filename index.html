@@ -300,6 +300,7 @@ let _inviteSubmittedVotes = new Set(); // optIds just submitted by this guest
 let _inviteSubmittedEventId = null;
 let _inviteSubmittedRsvp = null;
 let _inviteSubmittedRsvpEventId = null;
+let _pendingMigrationConfirmEventId = null; // set when migration needs explicit user confirmation
 
 const DAILY_QUOTES = [
   "Gutes liegt vor dir.",
@@ -669,7 +670,8 @@ function _initFirebaseAuth() {
               }
               set({ page: 'event', eventId: pe.eventId });
               if (_checkPendingGuestMatch(pe)) {
-                _tryGuestMigration(pe.eventId, user).catch(() => {});
+                _pendingMigrationConfirmEventId = pe.eventId;
+                render();
               }
             }
           }
@@ -3069,7 +3071,17 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
   }
 
   if (isCancelled) return `<div class="invite-wrap">${miniHdr}${eventCard}<div class="invite-panel" style="text-align:center;padding:24px 15px"><div style="font-size:28px;margin-bottom:8px">✕</div><div style="font-size:15px;font-weight:700;color:#c0392b;margin-bottom:4px">Dieser Termin wurde abgesagt.</div><div style="font-size:13px;color:var(--muted)">Abstimmungen und Zusagen sind nicht mehr möglich.</div></div></div>`;
-  return `<div class="invite-wrap">${miniHdr}${eventCard}${selectionHtml}${bottomPanel}</div>`;
+  const migrationBanner = _pendingMigrationConfirmEventId === id
+    ? `<div class="invite-panel" style="margin-bottom:0;border-bottom-left-radius:0;border-bottom-right-radius:0">
+        <div style="font-weight:600;margin-bottom:6px">Abstimmung verknüpfen?</div>
+        <div style="font-size:14px;color:var(--muted);margin-bottom:12px">Möchtest du deine Gastabstimmung mit deinem Account verbinden?</div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" style="flex:1" onclick="_confirmGuestMigration()">Ja, verknüpfen</button>
+          <button class="btn secondary" style="flex:1" onclick="_declineGuestMigration()">Nein danke</button>
+        </div>
+      </div>`
+    : '';
+  return `<div class="invite-wrap">${miniHdr}${migrationBanner}${eventCard}${selectionHtml}${bottomPanel}</div>`;
 }
 
 function _authEventPage() {
@@ -4200,6 +4212,20 @@ function _checkPendingGuestMatch(pe) {
   let currentGuestId = null;
   try { currentGuestId = localStorage.getItem('vivo_guest_' + pe.eventId); } catch {}
   return currentGuestId === pe.pendingGuestId;
+}
+
+// Called when the user explicitly confirms the migration banner.
+function _confirmGuestMigration() {
+  const eid = _pendingMigrationConfirmEventId;
+  _pendingMigrationConfirmEventId = null;
+  if (eid && _currentUser && !_isGuestSession) _tryGuestMigration(eid, _currentUser).catch(() => {});
+  render();
+}
+
+// Called when the user declines the migration banner.
+function _declineGuestMigration() {
+  _pendingMigrationConfirmEventId = null;
+  render();
 }
 
 // Attempts to migrate guest participation to the currently-signed-in user account.

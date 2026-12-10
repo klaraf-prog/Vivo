@@ -42,6 +42,7 @@ function makeContext(overrides = {}) {
     _inviteSubmittedVotes:      new Set(),
     _inviteSubmittedRsvp:       null,
     _inviteSubmittedRsvpEventId: null,
+    _pendingMigrationConfirmEventId: null,
     _pendingPollEventId:        null,
     _pendingPollVotes:          new Set(),
     _pendingRsvp:               null,
