@@ -4344,6 +4344,7 @@ async function _guestInlineRsvp(eventId, fbStatus) {
     try {
       await _fbAuth.signInWithCustomToken(_inviteChoice.customToken);
       _isGuestSession = true;
+      _inviteGuestEventId = eventId; // pre-set before any further await so onAuthStateChanged render never shows the shell
       _inviteChoice = null;
     } catch (e) {
       console.warn('[someday] guest sign-in error:', e.message);
@@ -4366,7 +4367,6 @@ async function _guestInlineRsvp(eventId, fbStatus) {
     localStorage.setItem('vivo_guest_email', email);
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
   } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
-  _inviteGuestEventId = eventId;
   _inviteSubmittedRsvp = fbStatus;
   _inviteSubmittedRsvpEventId = eventId;
   _rsvpCheckGuestIdentity(eventId, fbStatus);
@@ -4386,6 +4386,7 @@ async function _guestFormActivate(eventId) {
     try {
       await _fbAuth.signInWithCustomToken(_inviteChoice.customToken);
       _isGuestSession = true;
+      _inviteGuestEventId = eventId; // pre-set before any further await so onAuthStateChanged render never shows the shell
       _inviteChoice = null;
     } catch (e) {
       console.warn('[someday] guest sign-in error:', e.message);
@@ -4408,7 +4409,6 @@ async function _guestFormActivate(eventId) {
     if (!r.ok) { const d = await r.json().catch(() => ({})); if (errEl) errEl.textContent = d.error || 'Fehler beim Speichern.'; return; }
     localStorage.setItem('vivo_gp_saved_' + eventId, '1');
   } catch (e) { if (errEl) errEl.textContent = 'Verbindungsfehler. Bitte erneut versuchen.'; return; }
-  _inviteGuestEventId = eventId;
   if (_pendingPollEventId === eventId && _pendingPollVotes.size > 0) {
     _inviteSubmittedVotes = new Set(_pendingPollVotes);
     _inviteSubmittedEventId = eventId;
