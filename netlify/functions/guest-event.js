@@ -38,7 +38,15 @@ exports.handler = async (event) => {
     grantedEvent: eventId,
   });
 
+  // Optionally fetch existing guest RSVP for this device
+  const { guestId: qGuestId } = event.queryStringParameters || {};
+  let guestRsvp = null;
+  if (qGuestId && typeof qGuestId === 'string' && /^[a-z0-9]{7,30}$/i.test(qGuestId)) {
+    const grSnap = await db.ref(`guestRsvps/${eventId}/${qGuestId}`).once('value');
+    if (grSnap.exists()) guestRsvp = grSnap.val();
+  }
+
   // Return event data without the inviteToken field
   const { inviteToken: _omit, ...safeEv } = ev;
-  return json(200, { ok: true, event: { ...safeEv, id: eventId }, customToken });
+  return json(200, { ok: true, event: { ...safeEv, id: eventId }, customToken, guestRsvp });
 };

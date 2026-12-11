@@ -166,6 +166,138 @@ before they are taken. A previous approval does not carry over to a new session.
 - Tests must not make real network calls or write to Firebase (mock everything).
 - Do not label a feature "end-to-end tested" if only unit/mock tests were run.
 
+### Frontend validation tests
+
+Client-side validation logic in `index.html` (e.g. `saveCustom()`) is **not**
+covered by the server-side tests in `tests/event-create.test.js`. Dedicated
+frontend tests live in `tests/frontend-*.test.js` and extract functions via vm
+sandbox (see `tests/frontend-rsvp.test.js` for the pattern). Every client-side
+guard that was once broken and fixed **must** have a test here.
+
+---
+
+## Product Logic — Group Plan Space Assignment
+
+**Binding rule (do not change without owner approval):**
+
+| Event kind   | Space required? |
+|--------------|-----------------|
+| Personal     | Never           |
+| Group plan   | **Optional**    |
+| Idea         | Required        |
+
+A group plan (both poll and fixed-date) can be created without selecting any
+Space. Spaceless group plans are saved normally, generate a functional invite
+link, and are **not** publicly listed.
+
+After a spaceless group plan is saved, the app navigates to the Calendar view
+and opens the new event directly (using the `eventId` from the server response).
+
+### Regression history
+
+| Commit    | Change                                                                 |
+|-----------|------------------------------------------------------------------------|
+| `5e8b6e9` | Original fix: Space optional for polls (`&&D.method!=='poll'` guard)   |
+| `a4923ac` | **Regression introduced**: guard removed; Space required for ALL group plans; alert message reverted to English |
+| current   | Fix: Space optional for ALL group plan types (guard removed entirely)  |
+
+**Why the 654 existing tests did not catch this regression:**
+`tests/event-create.test.js` only covers the server-side Netlify function.
+The broken guard lives in the client-side `saveCustom()` function, which had no
+dedicated test at the time. The regression test in
+`tests/frontend-event-create.test.js` (added with commit fixing `a4923ac`)
+now catches any future recurrence.
+
+---
+
+## Event Lifecycle — Invite Link Rendering
+
+**Binding rule (do not change without owner approval):**
+
+The invite link (`/?e=<eventId>&t=<token>`) must reflect the current server-side
+event state on every load. `_inviteEventPage()` in `index.html` is responsible
+for rendering the correct UI based on the event's RTDB fields.
+
+### State machine
+
+| State            | RTDB fields                                              | Invite UI shown                              |
+|------------------|----------------------------------------------------------|----------------------------------------------|
+| Active poll      | `poll.active = true`                                     | Poll tiles ("Wann passt dir?")               |
+| Finalized poll   | `poll.active = false`, `poll.confirmedOption = <id>`, `date`/`time` set | "🗓 Der Termin steht fest" card, RSVP buttons |
+| Fixed-date event | No `poll` field, or `poll.active = false` with no `confirmedOption` | RSVP buttons ("Nimmst du teil?")             |
+| Cancelled        | `cancelled = true`                                       | Cancellation banner, no interaction          |
+
+### Personalized RSVP nudge (finalized poll only)
+
+Shown above the RSVP buttons, before the guest RSVPs:
+
+| Case | Condition | Nudge |
+|------|-----------|-------|
+| A | Guest/user voted for the winning option | "💚 Gute Nachrichten! Dieser Termin hat dir bei der Abstimmung gepasst…" |
+| B | Guest/user voted, but NOT for the winning option | "Der gemeinsame Termin steht fest. Vielleicht klappt es bei dir ja doch?" |
+| C | No prior vote, or identity not reliably known | No nudge |
+
+Nudge disappears once RSVP is submitted. No auto-pre-selection of RSVP.
+Poll votes remain in RTDB after finalization (for nudge computation).
+
+### Visual hierarchy for finalized poll (binding order, do not reorder)
+
+1. Event title and host (`eventCard`)
+2. "🗓 Der Termin steht fest" card with date/time only
+3. Personalized nudge (Cases A/B — before RSVP)
+4. "Bist du dabei?" + RSVP buttons (Zusagen/Vielleicht/Absagen)
+5. Calendar integration (ICS + Google Calendar) — MUST be BELOW RSVP buttons
+6. RSVP confirmation panel (after RSVP submitted) + registration CTA
+
+### Registration CTA for identified guests (`isConfirmedGuest: true`)
+
+Shown below the RSVP section for all confirmed guests instead of the identity
+panel ("Als Gast fortfahren", "Anmelden", "Registrieren"). Text:
+- "Lust auf mehr Someday?"
+- "Plane deine eigenen Treffen und bring deine Freunde zusammen."
+- Button: "Kostenlos registrieren"
+- Fine print: "Deine Teilnahme ist auch ohne Account möglich."
+
+New visitors (no prior identification on this device) still see the identity
+panel unchanged.
+
+### Guest session restoration (`_handleInviteLink` + `_authEventPage`)
+
+A returning guest's identity must survive the poll → finalized transition and
+page reloads without re-entry of name/email.
+
+**Two-layer protection:**
+
+1. **Race-condition guard** (`_handleInviteLink`): `_inviteGuestEventId` is
+   pre-set to `eventId` BEFORE `signInWithCustomToken` starts. This prevents
+   an intermediate render (triggered by `onAuthStateChanged` mid-sign-in) from
+   showing the identity panel while Firebase auth is in flight.
+   On sign-in failure, `_inviteGuestEventId` is reset to `null`.
+
+2. **localStorage fallback** (`_authEventPage`): `gpRestored` checks
+   `vivo_gp_saved_<eventId>` before `hasInviteChoice`. If that key exists
+   (set when the guest successfully identified), `isConfirmedGuest: true` is
+   used even if Firebase auth failed. This covers sign-in failure edge cases
+   without loosening authentication.
+
+**RSVP re-auth in `_rsvp`**: if `_currentUser` is null but `_inviteChoice`
+holds a `customToken`, a fresh `signInWithCustomToken` is attempted before the
+RSVP request. On failure, a toast "Verbindung unterbrochen" is shown.
+A saved vote alone is NOT used as authentication proof — Firebase auth is
+always required before submitting an RSVP.
+
+### Key implementation notes
+
+- `isPollActive`, `isPollFinalized`, `isCancelled` derived from `ev.poll.active`,
+  `ev.poll.confirmedOption`, `ev.cancelled` at the top of `_inviteEventPage()`.
+- `hasPoll = isPollActive` (NOT `isPollActive || isPollFinalized` — that was the bug).
+- For finalized polls with a confirmed guest who hasn't RSVPed yet, `confirmPanel`
+  is empty but the registration CTA still shows.
+- `poll-confirm.js` does NOT auto-convert guest votes to RSVPs; guests must RSVP
+  explicitly after finalization.
+- Tests in `tests/frontend-invite-lifecycle.test.js` cover all state transitions,
+  nudge cases, visual hierarchy, and registration CTA logic.
+
 ---
 
 ## Commit Message Format

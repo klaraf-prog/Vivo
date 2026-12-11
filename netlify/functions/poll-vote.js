@@ -90,7 +90,17 @@ exports.handler = async (event) => {
     await voteRef.remove();
     return json(200, { ok: true, voted: false, voterKey });
   } else {
-    await voteRef.set(voteValue);
+    // Authenticated users: write vote, then conditionally initialize userEvents for calendar visibility.
+    // The transaction on userEvents prevents overwriting a concurrent RSVP write.
+    if (!voterKey.startsWith('g_')) {
+      await voteRef.set(voteValue);
+      await db.ref(`userEvents/${voterKey}/${eventId}`).transaction(current => {
+        if (current === null) return 'invited';
+        return; // abort — existing RSVP status preserved
+      });
+    } else {
+      await voteRef.set(voteValue);
+    }
 
     // Send one-time vote confirmation email to guests (idempotent per voterKey).
     // Flag is set only after a successful send to avoid permanently blocking retries.
