@@ -16,6 +16,9 @@
 // FMR10: _checkPendingGuestMatch returns false when pendingGuestId differs (shared-device guard)
 // FMR11: _checkPendingGuestMatch returns true when pendingGuestId absent (legacy / non-guest)
 // FMR12: _inviteGuestRegister stores pendingGuestId in someday_pending_event
+// FMR13: _confirmGuestMigration calls _tryGuestMigration and clears the confirm flag
+// FMR14: _declineGuestMigration clears the confirm flag without triggering migration
+// FMR15: _confirmGuestMigration is a no-op when _pendingMigrationConfirmEventId is null
 
 const fs   = require('fs');
 const path = require('path');
@@ -380,4 +383,54 @@ test('FMR12 _inviteGuestRegister stores pendingGuestId in someday_pending_event'
   const stored = JSON.parse(sessionData['someday_pending_event']);
   expect(stored.eventId).toBe('ev1');
   expect(stored.pendingGuestId).toBe('guestid1');
+});
+
+// ── FMR13: _confirmGuestMigration triggers migration ─────────────────────────
+// When the user explicitly confirms, _tryGuestMigration must be called with the
+// pending eventId and the current user, and the confirm flag must be cleared.
+
+test('FMR13 _confirmGuestMigration calls _tryGuestMigration and clears confirm flag', () => {
+  const { ctx } = makeContext();
+  ctx._pendingMigrationConfirmEventId = 'ev1';
+  ctx._currentUser = { uid: 'uid_a', getIdToken: jest.fn().mockResolvedValue('tok') };
+  ctx._isGuestSession = false;
+
+  const fnCode = extractFn(HTML, 'function _confirmGuestMigration(');
+  const fn = runFn(fnCode, ctx);
+  fn();
+
+  expect(ctx._tryGuestMigration).toHaveBeenCalledWith('ev1', ctx._currentUser);
+  expect(ctx._pendingMigrationConfirmEventId).toBeNull();
+  expect(ctx.render).toHaveBeenCalled();
+});
+
+// ── FMR14: _declineGuestMigration does not trigger migration ─────────────────
+// When the user declines, migration must NOT run and the confirm flag is cleared.
+
+test('FMR14 _declineGuestMigration clears flag without triggering migration', () => {
+  const { ctx } = makeContext();
+  ctx._pendingMigrationConfirmEventId = 'ev1';
+
+  const fnCode = extractFn(HTML, 'function _declineGuestMigration(');
+  const fn = runFn(fnCode, ctx);
+  fn();
+
+  expect(ctx._tryGuestMigration).not.toHaveBeenCalled();
+  expect(ctx._pendingMigrationConfirmEventId).toBeNull();
+  expect(ctx.render).toHaveBeenCalled();
+});
+
+// ── FMR15: _confirmGuestMigration is a no-op when flag is null ───────────────
+
+test('FMR15 _confirmGuestMigration is a no-op when _pendingMigrationConfirmEventId is null', () => {
+  const { ctx } = makeContext();
+  ctx._pendingMigrationConfirmEventId = null;
+  ctx._currentUser = { uid: 'uid_a', getIdToken: jest.fn().mockResolvedValue('tok') };
+
+  const fnCode = extractFn(HTML, 'function _confirmGuestMigration(');
+  const fn = runFn(fnCode, ctx);
+  fn();
+
+  expect(ctx._tryGuestMigration).not.toHaveBeenCalled();
+  expect(ctx._pendingMigrationConfirmEventId).toBeNull();
 });

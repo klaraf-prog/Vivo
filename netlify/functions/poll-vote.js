@@ -90,11 +90,10 @@ exports.handler = async (event) => {
     await voteRef.remove();
     return json(200, { ok: true, voted: false, voterKey });
   } else {
+    // Authenticated users: write vote, then conditionally initialize userEvents for calendar visibility.
+    // The transaction on userEvents prevents overwriting a concurrent RSVP write.
     if (!voterKey.startsWith('g_')) {
-      // Write the vote first
       await voteRef.set(voteValue);
-      // Initialize userEvents to 'invited' only if no entry exists yet.
-      // Uses a transaction to prevent overwriting a concurrent RSVP write (race condition guard).
       await db.ref(`userEvents/${voterKey}/${eventId}`).transaction(current => {
         if (current === null) return 'invited';
         return; // abort — existing RSVP status preserved

@@ -113,9 +113,9 @@ exports.handler = async (event) => {
     try {
       const nowTs = Date.now();
       retryTx = await db.ref(`guestMigrations/${eventId}/${guestId}`).transaction(current => {
-        if (!current || current.uid !== uid) return; // abort — unexpected state change
+        if (!current || current.uid !== uid) return; // abort
         if (current.completed) return;              // abort — another retry already finished
-        if (current.retrying && (nowTs - current.retrying) < 60000) return; // abort — another retry active
+        if (current.retrying && (nowTs - current.retrying) < 60000) return; // abort — another active
         return { ...current, retrying: nowTs };     // claim exclusive retry right
       });
     } catch {
@@ -212,9 +212,10 @@ exports.handler = async (event) => {
   update[`events/${eventId}/rsvps/r_${guestId}`] = null;
   update[`guestProfiles/${eventId}/${guestId}`]  = null;
 
-  // Mark migration as fully completed and release the retry lock atomically with the data transfer
+  // Mark migration as fully completed atomically with the data transfer.
+  // Also clear any retrying lock so the marker is clean after success.
   update[`guestMigrations/${eventId}/${guestId}/completed`] = true;
-  update[`guestMigrations/${eventId}/${guestId}/retrying`] = null;
+  update[`guestMigrations/${eventId}/${guestId}/retrying`]  = null;
 
   await db.ref().update(update);
 
