@@ -1288,7 +1288,7 @@ function _clientGoogleCalUrl(title, date, time, location, description) {
   return 'https://calendar.google.com/calendar/render?' + params.toString();
 }
 
-function _downloadICSForEvent(eventId, date, time, location, title, emoji) {
+function _downloadICSForEvent(eventId, date, time, location, title, emoji, description, eventUrl) {
   function pad(n) { return String(n).padStart(2, '0'); }
   function escICS(s) {
     return String(s||'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');
@@ -1319,6 +1319,8 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji) {
     `UID:${uid}`, `DTSTAMP:${now}`, dtStart, dtEnd,
     `SUMMARY:${escICS(fullTitle)}`,
     location ? `LOCATION:${escICS(location)}` : null,
+    description ? `DESCRIPTION:${escICS(description)}` : null,
+    eventUrl ? `URL:${eventUrl}` : null,
     'END:VEVENT','END:VCALENDAR',
   ].filter(Boolean).join('\r\n');
   const blob = new Blob([ics], { type: 'text/calendar' });
@@ -1330,6 +1332,25 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji) {
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Thin wrappers for fixed-date calendar ICS — avoids inline string escaping in onclick attributes.
+// All event data is looked up from app state rather than passed as inline arguments.
+function _calICSFixed(eventId) {
+  const ev = (_userData && _userData.events) ? (_userData.events[eventId] || null) : null;
+  if (!ev || !ev.date) return;
+  const appUrl = window.location.origin + '/?e=' + encodeURIComponent(eventId);
+  const desc = [ev.details, appUrl].filter(Boolean).join('\n\n');
+  _downloadICSForEvent(eventId, ev.date, ev.time || '', ev.location || '', ev.title || '', ev.emoji || '', desc, appUrl);
+}
+
+function _calICSFixedInvite(eventId) {
+  const ev = (_guestEventData && _guestEventData.id === eventId) ? _guestEventData
+    : ((_userData && _userData.events) ? (_userData.events[eventId] || null) : null);
+  if (!ev || !ev.date) return;
+  const appUrl = window.location.origin + '/?e=' + encodeURIComponent(eventId);
+  const desc = [ev.details, appUrl].filter(Boolean).join('\n\n');
+  _downloadICSForEvent(eventId, ev.date, ev.time || '', ev.location || '', ev.title || '', ev.emoji || '', desc, appUrl);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3023,9 +3044,23 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
         : `_setPendingRsvp('${esc(id)}','${s}')`;
       return `<button class="invite-rsvp-btn${displayRsvp === s ? ' sel' : ''}" onclick="${btnClick}" ${_rsvpInFlight.has(id) ? 'disabled' : ''}>${rsvpLabels[s]}</button>`;
     }).join('');
+    // Calendar buttons below RSVP (CLAUDE.md visual hierarchy §5)
+    const fixedCalBtns = ev.date ? (() => {
+      const calTitle  = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
+      const appUrl    = window.location.origin + '/?e=' + encodeURIComponent(id);
+      const calDesc   = [ev.details, appUrl].filter(Boolean).join('\n\n');
+      const fixGCalUrl = _clientGoogleCalUrl(calTitle, ev.date, ev.time || null, ev.location || null, calDesc);
+      return `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn secondary" style="font-size:13px;padding:8px 14px"
+          onclick="_calICSFixedInvite(${JSON.stringify(id)})">Apple Kalender</button>
+        <a href="${esc(fixGCalUrl)}" target="_blank" rel="noopener noreferrer"
+          class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>
+      </div>`;
+    })() : '';
     selectionHtml = `<div>
       <div class="invite-sec-label">Nimmst du teil?</div>
       <div class="invite-rsvp-row">${rsvpHtml}</div>
+      ${fixedCalBtns}
     </div>`;
   }
 
@@ -3188,6 +3223,19 @@ function _authEventPage() {
   const pollSectionHtml = !ev.cancelled && hasPoll
     ? buildPollSection(evWithId, { locked: showChoicePanel || showGuestForm })
     : '';
+  // Calendar buttons for fixed-date events (no poll). Guard: cancelled → hidden, open poll → hidden.
+  const calendarSection = (!hasPoll && ev.date && !ev.cancelled) ? (() => {
+    const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
+    const appUrl   = window.location.origin + '/?e=' + encodeURIComponent(id);
+    const calDesc  = [ev.details, appUrl].filter(Boolean).join('\n\n');
+    const gCalUrl  = _clientGoogleCalUrl(calTitle, ev.date, ev.time || null, ev.location || null, calDesc);
+    return `<div style="display:flex;gap:8px;margin:12px 0;flex-wrap:wrap">
+      <button class="btn secondary" style="font-size:13px;padding:8px 14px"
+        onclick="_calICSFixed(${JSON.stringify(id)})">Apple Kalender</button>
+      <a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer"
+        class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>
+    </div>`;
+  })() : '';
   const participationSection = ev.cancelled ? '' : (
     showChoicePanel ? `
     <h2 class="section">Teilnahme</h2>
@@ -3312,6 +3360,7 @@ function _authEventPage() {
       ${ev.details ? `<p>${esc(ev.details)}</p>` : ''}
       <div class="small">${goingCount} dabei · Mein RSVP: ${esc(label)}</div>
     </div>
+    ${calendarSection}
     ${shareSection}
     ${pollSectionHtml}
     ${authMigrationBanner}

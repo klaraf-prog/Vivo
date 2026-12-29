@@ -53,6 +53,9 @@ function makeContext(overrides = {}) {
     _currentUser:    null,
     _isGuestSession: false,
     localStorage: { getItem: jest.fn().mockReturnValue(null) },
+    window: { location: { origin: 'https://test.example.com' } },
+    encodeURIComponent,
+    JSON,
     String, Object, console,
     ...overrides,
   };
