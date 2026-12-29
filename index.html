@@ -1323,6 +1323,23 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji, descr
     eventUrl ? `URL:${eventUrl}` : null,
     'END:VEVENT','END:VCALENDAR',
   ].filter(Boolean).join('\r\n');
+  // iOS Safari ignores the `download` attribute and cannot navigate to blob: URLs in a
+  // way that triggers the Calendar app. A data:text/calendar URI is the correct approach:
+  // iOS Safari intercepts it and shows the system "In Kalender öffnen?" dialog without
+  // leaving the app. In standalone PWA mode (WKWebView) data: navigation is blocked by
+  // security policy, so window.open() is used as a best-effort fallback.
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+                (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) {
+    const dataUri = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics);
+    if (window.navigator.standalone) {
+      window.open(dataUri);
+    } else {
+      window.location.href = dataUri;
+    }
+    return;
+  }
+  // Desktop / Android: blob URL + download attribute
   const blob = new Blob([ics], { type: 'text/calendar' });
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a');
