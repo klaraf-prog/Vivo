@@ -311,20 +311,48 @@ describe('_inviteEventPage — fixed-date calendar buttons', () => {
   });
 });
 
-// ── _downloadICSForEvent — description and URL fields ────────────────────────
+// ── _downloadICSForEvent — ICS content and platform dispatch ─────────────────
 
-describe('_downloadICSForEvent — optional description and eventUrl', () => {
+describe('_downloadICSForEvent — ICS content and platform dispatch', () => {
   let capturedICS = '';
+  let capturedBlobType = '';
 
-  function makeDlCtx() {
+  // Build a vm context that simulates either iOS Safari, iOS PWA, or desktop.
+  // `platform`: 'ios-safari' | 'ios-pwa' | 'desktop' (default)
+  function makeDlCtx(platform = 'desktop') {
+    const isIOS = platform === 'ios-safari' || platform === 'ios-pwa';
+    const isStandalone = platform === 'ios-pwa';
+    const locationHref = { value: '' };
+    const opened       = { value: null };
     const ctx = vm.createContext({
+      navigator: {
+        userAgent: isIOS
+          ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'
+          : 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+        platform:  isIOS ? 'iPhone' : 'MacIntel',
+        maxTouchPoints: isIOS ? 5 : 0,
+        standalone: isStandalone,
+      },
+      window: {
+        location: locationHref,
+        navigator: { standalone: isStandalone },
+        open: (url) => { opened.value = url; return {}; },
+      },
       document: {
         createElement: () => ({ href: '', download: '', click() {}, style: {} }),
         body: { appendChild() {}, removeChild() {} },
       },
       URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
-      Blob: class { constructor(parts) { capturedICS = parts[0]; } },
+      Blob: class {
+        constructor(parts, opts) {
+          capturedICS = parts[0];
+          capturedBlobType = opts && opts.type;
+        }
+      },
+      encodeURIComponent,
       setTimeout() {},
+      _locationHref: locationHref,
+      _opened: opened,
     });
     const fnSrc = extractBetween(HTML,
       'function _downloadICSForEvent(',
@@ -334,9 +362,12 @@ describe('_downloadICSForEvent — optional description and eventUrl', () => {
   }
 
   let ctx;
-  beforeEach(() => { capturedICS = ''; ctx = makeDlCtx(); });
+  beforeEach(() => { capturedICS = ''; capturedBlobType = ''; });
+
+  // ── ICS content ──────────────────────────────────────────────────────────────
 
   test('FDC-D1: existing 6-param call works without description/url (backward compat)', () => {
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-03-15','18:00','Berlin','Party','🎉');
     expect(capturedICS).toContain('SUMMARY:🎉 Party');
     expect(capturedICS).not.toContain('DESCRIPTION:');
@@ -344,6 +375,7 @@ describe('_downloadICSForEvent — optional description and eventUrl', () => {
   });
 
   test('FDC-D2: description and eventUrl added when passed', () => {
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-03-15','18:00','Berlin','Party','🎉',
       'Details hier','https://app.someday.social/?e=e1');
     expect(capturedICS).toContain('DESCRIPTION:Details hier');
@@ -351,24 +383,229 @@ describe('_downloadICSForEvent — optional description and eventUrl', () => {
   });
 
   test('FDC-D3: ICS special chars in description are escaped', () => {
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-03-15','','','Test','','a,b;c\nd','https://x.de');
     expect(capturedICS).toContain('DESCRIPTION:a\\,b\\;c\\nd');
   });
 
   test('FDC-D4: timed event uses TZID=Europe/Berlin', () => {
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-06-15','14:30','','Sommer','','','');
     expect(capturedICS).toContain('DTSTART;TZID=Europe/Berlin:20270615T143000');
   });
 
   test('FDC-D5: all-day event uses VALUE=DATE, no TZID', () => {
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-06-15','','','Allday','','','');
     expect(capturedICS).toContain('DTSTART;VALUE=DATE:20270615');
     expect(capturedICS).not.toContain('TZID');
   });
 
   test('FDC-D6: UID stays anchored to @someday.app (must not change)', () => {
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('evt-abc','2027-03-15','10:00','','Test','','','');
     expect(capturedICS).toContain('UID:evt-abc-20270315@someday.app');
+  });
+
+  test('FDC-D7: ICS contains required VCALENDAR structure', () => {
+    ctx = makeDlCtx();
+    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Test','','','');
+    expect(capturedICS).toContain('BEGIN:VCALENDAR');
+    expect(capturedICS).toContain('VERSION:2.0');
+    expect(capturedICS).toContain('BEGIN:VEVENT');
+    expect(capturedICS).toContain('END:VEVENT');
+    expect(capturedICS).toContain('END:VCALENDAR');
+  });
+
+  test('FDC-D8: ICS uses CRLF line endings (RFC 5545)', () => {
+    ctx = makeDlCtx();
+    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Test','','','');
+    expect(capturedICS).toContain('\r\n');
+    // No bare LF between CRLF pairs
+    expect(capturedICS).not.toMatch(/(?<!\r)\n/);
+  });
+
+  // ── Platform dispatch ────────────────────────────────────────────────────────
+
+  test('FDC-D9: desktop — uses blob URL + a.download (no location.href change)', () => {
+    ctx = makeDlCtx('desktop');
+    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Party','','','');
+    // Blob was created with correct MIME type
+    expect(capturedBlobType).toBe('text/calendar');
+    // window.location.href was NOT set to a data: URI
+    expect(ctx._locationHref.value).toBe('');
+    // window.open was NOT called
+    expect(ctx._opened.value).toBeNull();
+  });
+
+  test('FDC-D10: iOS Safari — sets window.location.href to data:text/calendar URI', () => {
+    ctx = makeDlCtx('ios-safari');
+    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Party','','','');
+    const href = ctx.window.location.href;
+    expect(href).toMatch(/^data:text\/calendar;charset=utf-8,/);
+    // Data URI must contain encoded ICS content
+    const decoded = decodeURIComponent(href.replace('data:text/calendar;charset=utf-8,', ''));
+    expect(decoded).toContain('BEGIN:VCALENDAR');
+    expect(decoded).toContain('SUMMARY:Party');
+    // Blob download path was NOT taken (no Blob created)
+    expect(capturedBlobType).toBe('');
+  });
+
+  test('FDC-D11: iOS Safari — data URI contains correct event data', () => {
+    ctx = makeDlCtx('ios-safari');
+    ctx._downloadICSForEvent('evt-x','2027-06-21','20:00','München','Konzert','🎵',
+      'Viel Spaß!','https://app.someday.social/?e=evt-x');
+    const decoded = decodeURIComponent(
+      ctx.window.location.href.replace('data:text/calendar;charset=utf-8,', ''));
+    expect(decoded).toContain('UID:evt-x-20270621@someday.app');
+    expect(decoded).toContain('DTSTART;TZID=Europe/Berlin:20270621T200000');
+    expect(decoded).toContain('SUMMARY:🎵 Konzert');
+    expect(decoded).toContain('LOCATION:München');
+    expect(decoded).toContain('DESCRIPTION:Viel Spaß!');
+    expect(decoded).toContain('URL:https://app.someday.social/?e=evt-x');
+  });
+
+  test('FDC-D12: iOS PWA — calls window.open() with data URI (not location.href)', () => {
+    ctx = makeDlCtx('ios-pwa');
+    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Party','','','');
+    const opened = ctx._opened.value;
+    expect(opened).toMatch(/^data:text\/calendar;charset=utf-8,/);
+    // window.location.href must NOT be set (would leave the PWA)
+    expect(ctx._locationHref.value).toBe('');
+  });
+});
+
+// ── _calICSFixed — integration: correct event data passed to _downloadICSForEvent ──
+
+describe('_calICSFixed — integration with _downloadICSForEvent', () => {
+  function makeWrapperCtx(userData, overrides = {}) {
+    const capturedArgs = [];
+    const ctx = vm.createContext({
+      _userData: userData,
+      _guestEventData: null,
+      _downloadICSForEvent: (...args) => { capturedArgs.push(args); },
+      window: { location: { origin: 'https://app.someday.social' } },
+      encodeURIComponent,
+      ...overrides,
+      _capturedArgs: capturedArgs,
+    });
+    const fnSrc = extractBetween(HTML,
+      'function _calICSFixed(',
+      'function _calICSFixedInvite(');
+    vm.runInContext(fnSrc, ctx);
+    return ctx;
+  }
+
+  test('FDC-W1: _calICSFixed passes all event fields to _downloadICSForEvent', () => {
+    const ev = { date: '2027-03-15', time: '18:00', location: 'Berlin', title: 'Party',
+                 emoji: '🎉', details: 'Details' };
+    const ctx = makeWrapperCtx({ events: { 'evt-1': ev } });
+    ctx._calICSFixed('evt-1');
+    expect(ctx._capturedArgs).toHaveLength(1);
+    const [id, date, time, location, title, emoji, desc, url] = ctx._capturedArgs[0];
+    expect(id).toBe('evt-1');
+    expect(date).toBe('2027-03-15');
+    expect(time).toBe('18:00');
+    expect(location).toBe('Berlin');
+    expect(title).toBe('Party');
+    expect(emoji).toBe('🎉');
+    expect(desc).toContain('Details');
+    expect(desc).toContain('https://app.someday.social/?e=evt-1');
+    expect(url).toBe('https://app.someday.social/?e=evt-1');
+  });
+
+  test('FDC-W2: _calICSFixed description does NOT contain invite token', () => {
+    const ev = { date: '2027-03-15', time: '18:00', title: 'Party', inviteToken: 'secret-token' };
+    const ctx = makeWrapperCtx({ events: { 'evt-2': ev } });
+    ctx._calICSFixed('evt-2');
+    const [,,,,,,desc, url] = ctx._capturedArgs[0];
+    expect(desc).not.toContain('secret-token');
+    expect(url).not.toContain('secret-token');
+  });
+
+  test('FDC-W3: _calICSFixed is a no-op when event has no date', () => {
+    const ev = { title: 'No date', date: null };
+    const ctx = makeWrapperCtx({ events: { 'evt-3': ev } });
+    ctx._calICSFixed('evt-3');
+    expect(ctx._capturedArgs).toHaveLength(0);
+  });
+
+  test('FDC-W4: _calICSFixed is a no-op when event not found', () => {
+    const ctx = makeWrapperCtx({ events: {} });
+    ctx._calICSFixed('nonexistent');
+    expect(ctx._capturedArgs).toHaveLength(0);
+  });
+
+  test('FDC-W5: _calICSFixed event URL uses only eventId, no extra params', () => {
+    const ev = { date: '2027-03-15', time: '', title: 'T', inviteToken: 'tok' };
+    const ctx = makeWrapperCtx({ events: { 'evt-5': ev } });
+    ctx._calICSFixed('evt-5');
+    const url = ctx._capturedArgs[0][7];
+    expect(url).toBe('https://app.someday.social/?e=evt-5');
+    expect(url).not.toContain('&t=');
+  });
+});
+
+// ── _calICSFixedInvite — integration ─────────────────────────────────────────
+
+describe('_calICSFixedInvite — integration with _downloadICSForEvent', () => {
+  function makeInviteWrapperCtx(guestEventData, userData, overrides = {}) {
+    const capturedArgs = [];
+    const ctx = vm.createContext({
+      _userData: userData || null,
+      _guestEventData: guestEventData,
+      _downloadICSForEvent: (...args) => { capturedArgs.push(args); },
+      window: { location: { origin: 'https://app.someday.social' } },
+      encodeURIComponent,
+      ...overrides,
+      _capturedArgs: capturedArgs,
+    });
+    const fnSrc = extractBetween(HTML,
+      'function _calICSFixedInvite(',
+      '// ─────────────────────────────────────────────────────────────────────────────');
+    vm.runInContext(fnSrc, ctx);
+    return ctx;
+  }
+
+  test('FDC-V1: _calICSFixedInvite reads from _guestEventData when id matches', () => {
+    const ev = { id: 'evt-g', date: '2027-05-01', time: '19:00', title: 'BBQ',
+                 emoji: '🔥', location: 'Garten', details: 'Info', inviteToken: 'tok-x' };
+    const ctx = makeInviteWrapperCtx(ev, null);
+    ctx._calICSFixedInvite('evt-g');
+    expect(ctx._capturedArgs).toHaveLength(1);
+    const [id, date,,, title,, desc, url] = ctx._capturedArgs[0];
+    expect(id).toBe('evt-g');
+    expect(date).toBe('2027-05-01');
+    expect(title).toBe('BBQ');
+    expect(desc).not.toContain('tok-x');
+    expect(url).toBe('https://app.someday.social/?e=evt-g');
+  });
+
+  test('FDC-V2: _calICSFixedInvite falls back to _userData.events when guestEventData id differs', () => {
+    const ev = { date: '2027-05-01', time: '', title: 'Fallback', inviteToken: 'tok-y' };
+    const guestEv = { id: 'other-id', date: '2027-01-01', title: 'Other' };
+    const ctx = makeInviteWrapperCtx(guestEv, { events: { 'evt-fb': ev } });
+    ctx._calICSFixedInvite('evt-fb');
+    expect(ctx._capturedArgs).toHaveLength(1);
+    expect(ctx._capturedArgs[0][4]).toBe('Fallback');
+  });
+
+  test('FDC-V3: _calICSFixedInvite is a no-op when event has no date', () => {
+    const ev = { id: 'evt-nd', date: null, title: 'No date' };
+    const ctx = makeInviteWrapperCtx(ev, null);
+    ctx._calICSFixedInvite('evt-nd');
+    expect(ctx._capturedArgs).toHaveLength(0);
+  });
+
+  test('FDC-V4: _calICSFixedInvite URL contains no invite token', () => {
+    const ev = { id: 'evt-sec', date: '2027-05-01', time: '', title: 'Sec',
+                 inviteToken: 'very-secret' };
+    const ctx = makeInviteWrapperCtx(ev, null);
+    ctx._calICSFixedInvite('evt-sec');
+    const url = ctx._capturedArgs[0][7];
+    expect(url).toBe('https://app.someday.social/?e=evt-sec');
+    expect(url).not.toContain('very-secret');
+    expect(url).not.toContain('&t=');
   });
 });
 
