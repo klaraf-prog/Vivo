@@ -1323,23 +1323,9 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji, descr
     eventUrl ? `URL:${eventUrl}` : null,
     'END:VEVENT','END:VCALENDAR',
   ].filter(Boolean).join('\r\n');
-  // iOS Safari ignores the `download` attribute and cannot navigate to blob: URLs in a
-  // way that triggers the Calendar app. A data:text/calendar URI is the correct approach:
-  // iOS Safari intercepts it and shows the system "In Kalender öffnen?" dialog without
-  // leaving the app. In standalone PWA mode (WKWebView) data: navigation is blocked by
-  // security policy, so window.open() is used as a best-effort fallback.
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-                (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (isIOS) {
-    const dataUri = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics);
-    if (window.navigator.standalone) {
-      window.open(dataUri);
-    } else {
-      window.location.href = dataUri;
-    }
-    return;
-  }
-  // Desktop / Android: blob URL + download attribute
+  // Desktop / Android fallback: blob URL + download attribute.
+  // All in-app buttons now route through the server endpoint (_calICSUser / _calICSGuest)
+  // which uses window.location.href = HTTPS-URL and works on every platform including iOS.
   const blob = new Blob([ics], { type: 'text/calendar' });
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a');
@@ -1351,24 +1337,43 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji, descr
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// Thin wrappers for fixed-date calendar ICS — avoids inline string escaping in onclick attributes.
-// All event data is looked up from app state rather than passed as inline arguments.
-function _calICSFixed(eventId) {
-  const ev = (_userData && _userData.events) ? (_userData.events[eventId] || null) : null;
-  if (!ev || !ev.date) return;
-  const appUrl = window.location.origin + '/?e=' + encodeURIComponent(eventId);
-  const desc = [ev.details, appUrl].filter(Boolean).join('\n\n');
-  _downloadICSForEvent(eventId, ev.date, ev.time || '', ev.location || '', ev.title || '', ev.emoji || '', desc, appUrl);
+// Server-side ICS download for authenticated users (all event types).
+// Two-step: POST with Bearer token to obtain a short-lived (60 s) download token,
+// then navigate to the ICS endpoint via window.location.href.
+// This approach works on all platforms:
+//   iOS Safari / Chrome-on-iOS: attachment URL triggers the system "In Kalender öffnen?" dialog.
+//   Desktop / Android: browser downloads the file without leaving the page.
+async function _calICSUser(eventId) {
+  try {
+    const idToken = await _currentUser.getIdToken();
+    const resp = await fetch('/.netlify/functions/generate-ics-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
+      body: JSON.stringify({ eventId }),
+    });
+    if (!resp.ok) throw new Error('token-request-failed');
+    const { token } = await resp.json();
+    window.location.href = '/.netlify/functions/generate-ics-user?token=' + encodeURIComponent(token);
+  } catch {
+    _showToast('Kalender-Export fehlgeschlagen', true);
+  }
 }
 
-function _calICSFixedInvite(eventId) {
-  const ev = (_guestEventData && _guestEventData.id === eventId) ? _guestEventData
-    : ((_userData && _userData.events) ? (_userData.events[eventId] || null) : null);
-  if (!ev || !ev.date) return;
-  const appUrl = window.location.origin + '/?e=' + encodeURIComponent(eventId);
-  const desc = [ev.details, appUrl].filter(Boolean).join('\n\n');
-  _downloadICSForEvent(eventId, ev.date, ev.time || '', ev.location || '', ev.title || '', ev.emoji || '', desc, appUrl);
+// Server-side ICS download for guests (uses invite token already in memory/localStorage).
+function _calICSGuest(eventId) {
+  const token = (_inviteChoice && _inviteChoice.eventId === eventId)
+    ? _inviteChoice.inviteToken
+    : (() => { try { return localStorage.getItem('vivo_invite_' + eventId); } catch { return null; } })();
+  if (!token) { _showToast('Kein Einladungstoken verfügbar', true); return; }
+  window.location.href = '/.netlify/functions/generate-ics?eventId='
+    + encodeURIComponent(eventId) + '&token=' + encodeURIComponent(token);
 }
+
+// Named aliases used in onclick attributes
+function _calICSFixed(eventId)       { return _calICSUser(eventId); }
+function _calICSFixedInvite(eventId) { return _calICSGuest(eventId); }
+function _calICSPoll(eventId)        { return _calICSUser(eventId); }
+function _calICSPollInvite(eventId)  { return _calICSGuest(eventId); }
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1571,8 +1576,8 @@ function buildPollSection(ev, { locked = false } = {}) {
     const calendarButtons = confirmedDate ? `
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn secondary" style="font-size:13px;padding:8px 14px"
-          onclick="_downloadICSForEvent('${esc(ev.id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">
-          Kalender-Datei
+          onclick="_calICSPoll(${JSON.stringify(ev.id)})">
+          Apple Kalender
         </button>
         <a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer"
           class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">
@@ -3018,7 +3023,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
     const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
     const gCalUrl = confirmedDate ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.details || null) : null;
     const calButtons = confirmedDate ? `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
-      <button class="btn secondary" style="font-size:13px;padding:8px 14px" onclick="_downloadICSForEvent('${esc(id)}','${esc(confirmedDate)}','${esc(confirmedTime||'')}','${esc(ev.location||'')}','${esc(ev.title||'')}','${esc(ev.emoji||'')}')">Kalender-Datei</button>
+      <button class="btn secondary" style="font-size:13px;padding:8px 14px" onclick="_calICSPollInvite(${JSON.stringify(id)})">Apple Kalender</button>
       ${gCalUrl ? `<a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer" class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>` : ''}
     </div>` : '';
     const rsvpSubmitted = isConfirmedGuest && displayRsvp != null;

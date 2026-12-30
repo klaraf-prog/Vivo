@@ -160,7 +160,7 @@ describe('_inviteEventPage – event lifecycle rendering', () => {
     const ctx = makeContext();
     const fn  = buildFn(ctx);
     const html = fn(FINALIZED_POLL_EV, 'evt1');
-    expect(html).toContain('Kalender-Datei');
+    expect(html).toContain('Apple Kalender');
     expect(html).toContain('Google Kalender');
   });
 
@@ -360,7 +360,7 @@ describe('_inviteEventPage – visual hierarchy (calendar after RSVP)', () => {
     const fn  = buildFn(ctx);
     const html = fn(FINALIZED_POLL_EV, 'evt1');
     const rsvpPos = html.indexOf('invite-rsvp-row');
-    const calPos  = html.indexOf('Kalender-Datei');
+    const calPos  = html.indexOf('Apple Kalender');
     expect(rsvpPos).toBeGreaterThan(-1);
     expect(calPos).toBeGreaterThan(-1);
     expect(calPos).toBeGreaterThan(rsvpPos);
@@ -372,7 +372,7 @@ describe('_inviteEventPage – visual hierarchy (calendar after RSVP)', () => {
     const html = fn(FINALIZED_POLL_EV, 'evt1');
     // Find the closing tag of the confirmed-date card, then verify ICS comes after
     const cardEnd = html.indexOf('183b28');  // color unique to the confirmed date text
-    const icsPos  = html.indexOf('Kalender-Datei');
+    const icsPos  = html.indexOf('Apple Kalender');
     expect(icsPos).toBeGreaterThan(cardEnd);
   });
 

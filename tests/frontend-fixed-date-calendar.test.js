@@ -1,10 +1,11 @@
 'use strict';
 // Regression tests for calendar integration on fixed-date events.
-// Covers _authEventPage (creator/participant) and _inviteEventPage (guests).
 //
-// FDC-A1..A11: _authEventPage — fixed-date calendar buttons
-// FDC-I1..I9:  _inviteEventPage — fixed-date calendar buttons
-// FDC-D1..D6:  _downloadICSForEvent — optional description + eventUrl
+// FDC-A1..A11: _authEventPage — fixed-date calendar buttons (render)
+// FDC-I1..I9:  _inviteEventPage — fixed-date calendar buttons (render)
+// FDC-D1..D9:  _downloadICSForEvent — ICS content + desktop dispatch
+// FDC-U1..U6:  _calICSUser — authenticated server-endpoint path
+// FDC-S1..S6:  _calICSGuest — guest server-endpoint path
 // FDC-G1..G2:  _clientGoogleCalUrl — description with event URL
 
 const fs   = require('fs');
@@ -195,12 +196,10 @@ describe('_authEventPage — fixed-date calendar buttons', () => {
       },
     });
     const html = ctx._authEventPage();
-    // _calICSFixed is for fixed-date path only; buildPollSection handles poll calendars
     expect(html).not.toContain('_calICSFixed');
   });
 
   test('FDC-A9: calendar buttons appear BEFORE shareSection (above sharing)', () => {
-    // Creator sees shareSection (Einladungslink teilen)
     const ctx  = makeAuthCtx(FIXED_EVENT, 'uid-creator');
     const html = ctx._authEventPage();
     const calIdx   = html.indexOf('Apple Kalender');
@@ -219,7 +218,6 @@ describe('_authEventPage — fixed-date calendar buttons', () => {
   });
 
   test('FDC-A11: event ID in onclick uses JSON.stringify (safe against special chars)', () => {
-    // Simulate an event ID that would break single-quoted onclick if not JSON-encoded
     const specialId = "evt'x";
     const ctx = makeAuthCtx(FIXED_EVENT, 'uid-viewer', {
       S: { eventId: specialId },
@@ -229,7 +227,6 @@ describe('_authEventPage — fixed-date calendar buttons', () => {
       },
     });
     const html = ctx._authEventPage();
-    // JSON.stringify("evt'x") → "evt'x" — single quote is safe inside double-quoted string
     expect(html).toContain(`_calICSFixed("evt'x")`);
   });
 });
@@ -311,31 +308,25 @@ describe('_inviteEventPage — fixed-date calendar buttons', () => {
   });
 });
 
-// ── _downloadICSForEvent — ICS content and platform dispatch ─────────────────
+// ── _downloadICSForEvent — ICS content and desktop dispatch ───────────────────
 
 describe('_downloadICSForEvent — ICS content and platform dispatch', () => {
   let capturedICS = '';
   let capturedBlobType = '';
 
-  // Build a vm context that simulates either iOS Safari, iOS PWA, or desktop.
-  // `platform`: 'ios-safari' | 'ios-pwa' | 'desktop' (default)
-  function makeDlCtx(platform = 'desktop') {
-    const isIOS = platform === 'ios-safari' || platform === 'ios-pwa';
-    const isStandalone = platform === 'ios-pwa';
+  function makeDlCtx() {
     const locationHref = { value: '' };
     const opened       = { value: null };
     const ctx = vm.createContext({
       navigator: {
-        userAgent: isIOS
-          ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'
-          : 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-        platform:  isIOS ? 'iPhone' : 'MacIntel',
-        maxTouchPoints: isIOS ? 5 : 0,
-        standalone: isStandalone,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+        platform:  'MacIntel',
+        maxTouchPoints: 0,
+        standalone: false,
       },
       window: {
         location: locationHref,
-        navigator: { standalone: isStandalone },
+        navigator: { standalone: false },
         open: (url) => { opened.value = url; return {}; },
       },
       document: {
@@ -356,15 +347,13 @@ describe('_downloadICSForEvent — ICS content and platform dispatch', () => {
     });
     const fnSrc = extractBetween(HTML,
       'function _downloadICSForEvent(',
-      'function _calICSFixed(');
+      '// Server-side ICS download for authenticated users (all event types).');
     vm.runInContext(fnSrc, ctx);
     return ctx;
   }
 
   let ctx;
   beforeEach(() => { capturedICS = ''; capturedBlobType = ''; });
-
-  // ── ICS content ──────────────────────────────────────────────────────────────
 
   test('FDC-D1: existing 6-param call works without description/url (backward compat)', () => {
     ctx = makeDlCtx();
@@ -421,191 +410,211 @@ describe('_downloadICSForEvent — ICS content and platform dispatch', () => {
     ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Test','','','');
     expect(capturedICS).toContain('\r\n');
-    // No bare LF between CRLF pairs
     expect(capturedICS).not.toMatch(/(?<!\r)\n/);
   });
 
-  // ── Platform dispatch ────────────────────────────────────────────────────────
-
   test('FDC-D9: desktop — uses blob URL + a.download (no location.href change)', () => {
-    ctx = makeDlCtx('desktop');
+    ctx = makeDlCtx();
     ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Party','','','');
-    // Blob was created with correct MIME type
     expect(capturedBlobType).toBe('text/calendar');
-    // window.location.href was NOT set to a data: URI
     expect(ctx._locationHref.value).toBe('');
-    // window.open was NOT called
     expect(ctx._opened.value).toBeNull();
   });
-
-  test('FDC-D10: iOS Safari — sets window.location.href to data:text/calendar URI', () => {
-    ctx = makeDlCtx('ios-safari');
-    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Party','','','');
-    const href = ctx.window.location.href;
-    expect(href).toMatch(/^data:text\/calendar;charset=utf-8,/);
-    // Data URI must contain encoded ICS content
-    const decoded = decodeURIComponent(href.replace('data:text/calendar;charset=utf-8,', ''));
-    expect(decoded).toContain('BEGIN:VCALENDAR');
-    expect(decoded).toContain('SUMMARY:Party');
-    // Blob download path was NOT taken (no Blob created)
-    expect(capturedBlobType).toBe('');
-  });
-
-  test('FDC-D11: iOS Safari — data URI contains correct event data', () => {
-    ctx = makeDlCtx('ios-safari');
-    ctx._downloadICSForEvent('evt-x','2027-06-21','20:00','München','Konzert','🎵',
-      'Viel Spaß!','https://app.someday.social/?e=evt-x');
-    const decoded = decodeURIComponent(
-      ctx.window.location.href.replace('data:text/calendar;charset=utf-8,', ''));
-    expect(decoded).toContain('UID:evt-x-20270621@someday.app');
-    expect(decoded).toContain('DTSTART;TZID=Europe/Berlin:20270621T200000');
-    expect(decoded).toContain('SUMMARY:🎵 Konzert');
-    expect(decoded).toContain('LOCATION:München');
-    expect(decoded).toContain('DESCRIPTION:Viel Spaß!');
-    expect(decoded).toContain('URL:https://app.someday.social/?e=evt-x');
-  });
-
-  test('FDC-D12: iOS PWA — calls window.open() with data URI (not location.href)', () => {
-    ctx = makeDlCtx('ios-pwa');
-    ctx._downloadICSForEvent('e1','2027-03-15','18:00','','Party','','','');
-    const opened = ctx._opened.value;
-    expect(opened).toMatch(/^data:text\/calendar;charset=utf-8,/);
-    // window.location.href must NOT be set (would leave the PWA)
-    expect(ctx._locationHref.value).toBe('');
-  });
+  // Note: FDC-D10/D11/D12 (iOS data: URI path) intentionally removed.
+  // iOS is handled via the server endpoint (_calICSUser / _calICSGuest) which navigates to
+  // an HTTPS URL — this triggers the iOS system "In Kalender öffnen?" dialog reliably
+  // without relying on data: URI navigation which iOS Safari blocks since iOS 11.1.
 });
 
-// ── _calICSFixed — integration: correct event data passed to _downloadICSForEvent ──
+// ── _calICSUser — authenticated server-endpoint path ─────────────────────────
 
-describe('_calICSFixed — integration with _downloadICSForEvent', () => {
-  function makeWrapperCtx(userData, overrides = {}) {
-    const capturedArgs = [];
+describe('_calICSUser — authenticated server-based ICS download', () => {
+  // Extract the server-endpoint functions block.
+  const fnBlock = extractBetween(HTML,
+    '// Server-side ICS download for authenticated users (all event types).',
+    '// ─────────────────────────────────────────────────────────────────────────────');
+
+  function makeUserCtx(opts = {}) {
+    const loc = { href: '' };
+    const fetchMock = jest.fn(() => Promise.resolve({
+      ok: opts.fetchOk !== undefined ? opts.fetchOk : true,
+      json: () => Promise.resolve({ token: opts.token || 'd'.repeat(64) }),
+    }));
+    const showToastMock = jest.fn();
     const ctx = vm.createContext({
-      _userData: userData,
-      _guestEventData: null,
-      _downloadICSForEvent: (...args) => { capturedArgs.push(args); },
-      window: { location: { origin: 'https://app.someday.social' } },
+      _currentUser: { getIdToken: jest.fn(() => Promise.resolve('mock-id-token')) },
+      fetch: fetchMock,
+      window: { location: loc },
+      _showToast: showToastMock,
+      _inviteChoice: null,
+      localStorage: { getItem: jest.fn().mockReturnValue(null) },
       encodeURIComponent,
-      ...overrides,
-      _capturedArgs: capturedArgs,
+      JSON,
+      Promise,
     });
-    const fnSrc = extractBetween(HTML,
-      'function _calICSFixed(',
-      'function _calICSFixedInvite(');
-    vm.runInContext(fnSrc, ctx);
+    vm.runInContext(fnBlock, ctx);
+    ctx._fetchMock = fetchMock;
+    ctx._showToastMock = showToastMock;
+    ctx._loc = loc;
     return ctx;
   }
 
-  test('FDC-W1: _calICSFixed passes all event fields to _downloadICSForEvent', () => {
-    const ev = { date: '2027-03-15', time: '18:00', location: 'Berlin', title: 'Party',
-                 emoji: '🎉', details: 'Details' };
-    const ctx = makeWrapperCtx({ events: { 'evt-1': ev } });
-    ctx._calICSFixed('evt-1');
-    expect(ctx._capturedArgs).toHaveLength(1);
-    const [id, date, time, location, title, emoji, desc, url] = ctx._capturedArgs[0];
-    expect(id).toBe('evt-1');
-    expect(date).toBe('2027-03-15');
-    expect(time).toBe('18:00');
-    expect(location).toBe('Berlin');
-    expect(title).toBe('Party');
-    expect(emoji).toBe('🎉');
-    expect(desc).toContain('Details');
-    expect(desc).toContain('https://app.someday.social/?e=evt-1');
-    expect(url).toBe('https://app.someday.social/?e=evt-1');
+  test('FDC-U1: POSTs to generate-ics-token with Authorization: Bearer header', async () => {
+    const ctx = makeUserCtx();
+    await ctx._calICSUser('evt-test');
+    expect(ctx._fetchMock).toHaveBeenCalledWith(
+      '/.netlify/functions/generate-ics-token',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          'Authorization': 'Bearer mock-id-token',
+        }),
+      })
+    );
   });
 
-  test('FDC-W2: _calICSFixed description does NOT contain invite token', () => {
-    const ev = { date: '2027-03-15', time: '18:00', title: 'Party', inviteToken: 'secret-token' };
-    const ctx = makeWrapperCtx({ events: { 'evt-2': ev } });
-    ctx._calICSFixed('evt-2');
-    const [,,,,,,desc, url] = ctx._capturedArgs[0];
-    expect(desc).not.toContain('secret-token');
-    expect(url).not.toContain('secret-token');
+  test('FDC-U2: includes eventId in POST body, nothing else sensitive', async () => {
+    const ctx = makeUserCtx();
+    await ctx._calICSUser('evt-test');
+    const bodyStr = ctx._fetchMock.mock.calls[0][1].body;
+    const body = JSON.parse(bodyStr);
+    expect(body.eventId).toBe('evt-test');
+    // No token or other sensitive field in the POST body
+    expect(Object.keys(body)).toEqual(['eventId']);
   });
 
-  test('FDC-W3: _calICSFixed is a no-op when event has no date', () => {
-    const ev = { title: 'No date', date: null };
-    const ctx = makeWrapperCtx({ events: { 'evt-3': ev } });
-    ctx._calICSFixed('evt-3');
-    expect(ctx._capturedArgs).toHaveLength(0);
+  test('FDC-U3: navigates to generate-ics-user endpoint with token', async () => {
+    const ctx = makeUserCtx({ token: 'e'.repeat(64) });
+    await ctx._calICSUser('evt-nav');
+    expect(ctx._loc.href).toBe(
+      `/.netlify/functions/generate-ics-user?token=${'e'.repeat(64)}`
+    );
   });
 
-  test('FDC-W4: _calICSFixed is a no-op when event not found', () => {
-    const ctx = makeWrapperCtx({ events: {} });
-    ctx._calICSFixed('nonexistent');
-    expect(ctx._capturedArgs).toHaveLength(0);
+  test('FDC-U4: ID token is NOT exposed in the navigation URL', async () => {
+    const ctx = makeUserCtx();
+    await ctx._calICSUser('evt-nav');
+    expect(ctx._loc.href).not.toContain('idToken=');
+    expect(ctx._loc.href).not.toContain('mock-id-token');
   });
 
-  test('FDC-W5: _calICSFixed event URL uses only eventId, no extra params', () => {
-    const ev = { date: '2027-03-15', time: '', title: 'T', inviteToken: 'tok' };
-    const ctx = makeWrapperCtx({ events: { 'evt-5': ev } });
-    ctx._calICSFixed('evt-5');
-    const url = ctx._capturedArgs[0][7];
-    expect(url).toBe('https://app.someday.social/?e=evt-5');
-    expect(url).not.toContain('&t=');
+  test('FDC-U5: shows toast on fetch network failure, does not navigate', async () => {
+    const loc = { href: '' };
+    const showToastMock = jest.fn();
+    const ctx = vm.createContext({
+      _currentUser: { getIdToken: jest.fn(() => Promise.resolve('mock-id-token')) },
+      fetch: jest.fn(() => Promise.reject(new Error('network error'))),
+      window: { location: loc },
+      _showToast: showToastMock,
+      _inviteChoice: null,
+      localStorage: { getItem: jest.fn().mockReturnValue(null) },
+      encodeURIComponent,
+      JSON,
+      Promise,
+    });
+    vm.runInContext(fnBlock, ctx);
+    await ctx._calICSUser('evt-fail');
+    expect(showToastMock).toHaveBeenCalledWith(expect.any(String), true);
+    expect(loc.href).toBe('');
+  });
+
+  test('FDC-U6: shows toast on non-ok server response, does not navigate', async () => {
+    const ctx = makeUserCtx({ fetchOk: false });
+    await ctx._calICSUser('evt-500');
+    expect(ctx._showToastMock).toHaveBeenCalledWith(expect.any(String), true);
+    expect(ctx._loc.href).toBe('');
+  });
+
+  test('FDC-U7: _calICSFixed delegates to _calICSUser (fetch is called)', async () => {
+    const ctx = makeUserCtx();
+    await ctx._calICSFixed('evt-fixed');
+    expect(ctx._fetchMock).toHaveBeenCalled();
+    const bodyStr = ctx._fetchMock.mock.calls[0][1].body;
+    expect(JSON.parse(bodyStr).eventId).toBe('evt-fixed');
+  });
+
+  test('FDC-U8: _calICSPoll delegates to _calICSUser (poll ICS button)', async () => {
+    const ctx = makeUserCtx();
+    await ctx._calICSPoll('evt-poll');
+    expect(ctx._fetchMock).toHaveBeenCalled();
+    const bodyStr = ctx._fetchMock.mock.calls[0][1].body;
+    expect(JSON.parse(bodyStr).eventId).toBe('evt-poll');
   });
 });
 
-// ── _calICSFixedInvite — integration ─────────────────────────────────────────
+// ── _calICSGuest — guest server-endpoint path ─────────────────────────────────
 
-describe('_calICSFixedInvite — integration with _downloadICSForEvent', () => {
-  function makeInviteWrapperCtx(guestEventData, userData, overrides = {}) {
-    const capturedArgs = [];
+describe('_calICSGuest — guest server-based ICS download', () => {
+  const fnBlock = extractBetween(HTML,
+    '// Server-side ICS download for authenticated users (all event types).',
+    '// ─────────────────────────────────────────────────────────────────────────────');
+
+  function makeGuestCtx(opts = {}) {
+    const loc = { href: '' };
+    const showToastMock = jest.fn();
     const ctx = vm.createContext({
-      _userData: userData || null,
-      _guestEventData: guestEventData,
-      _downloadICSForEvent: (...args) => { capturedArgs.push(args); },
-      window: { location: { origin: 'https://app.someday.social' } },
+      _currentUser: null,
+      _inviteChoice: opts.inviteChoice !== undefined
+        ? opts.inviteChoice
+        : { eventId: 'evt-g', inviteToken: 'inv-tok-secret' },
+      localStorage: { getItem: jest.fn().mockReturnValue(opts.lsToken || null) },
+      window: { location: loc },
+      _showToast: showToastMock,
       encodeURIComponent,
-      ...overrides,
-      _capturedArgs: capturedArgs,
+      JSON,
+      Promise,
     });
-    const fnSrc = extractBetween(HTML,
-      'function _calICSFixedInvite(',
-      '// ─────────────────────────────────────────────────────────────────────────────');
-    vm.runInContext(fnSrc, ctx);
+    vm.runInContext(fnBlock, ctx);
+    ctx._loc = loc;
+    ctx._showToastMock = showToastMock;
     return ctx;
   }
 
-  test('FDC-V1: _calICSFixedInvite reads from _guestEventData when id matches', () => {
-    const ev = { id: 'evt-g', date: '2027-05-01', time: '19:00', title: 'BBQ',
-                 emoji: '🔥', location: 'Garten', details: 'Info', inviteToken: 'tok-x' };
-    const ctx = makeInviteWrapperCtx(ev, null);
+  test('FDC-S1: navigates to generate-ics endpoint with invite token + eventId', () => {
+    const ctx = makeGuestCtx();
+    ctx._calICSGuest('evt-g');
+    const href = ctx._loc.href;
+    expect(href).toContain('/.netlify/functions/generate-ics');
+    expect(href).toContain('eventId=evt-g');
+    expect(href).toContain('token=inv-tok-secret');
+  });
+
+  test('FDC-S2: invite token appears as token= param (not idToken= or Authorization)', () => {
+    const ctx = makeGuestCtx();
+    ctx._calICSGuest('evt-g');
+    const href = ctx._loc.href;
+    expect(href).not.toContain('idToken=');
+    expect(href).not.toContain('Authorization');
+  });
+
+  test('FDC-S3: falls back to localStorage when _inviteChoice has different eventId', () => {
+    const ctx = makeGuestCtx({
+      inviteChoice: { eventId: 'other', inviteToken: 'other-tok' },
+      lsToken: 'ls-tok-fallback',
+    });
+    ctx._calICSGuest('evt-g');
+    expect(ctx._loc.href).toContain('token=ls-tok-fallback');
+  });
+
+  test('FDC-S4: shows toast and does not navigate when no invite token available', () => {
+    const ctx = makeGuestCtx({ inviteChoice: null });
+    ctx._calICSGuest('evt-g');
+    expect(ctx._showToastMock).toHaveBeenCalledWith(expect.any(String), true);
+    expect(ctx._loc.href).toBe('');
+  });
+
+  test('FDC-S5: _calICSFixedInvite delegates to _calICSGuest', () => {
+    const ctx = makeGuestCtx();
     ctx._calICSFixedInvite('evt-g');
-    expect(ctx._capturedArgs).toHaveLength(1);
-    const [id, date,,, title,, desc, url] = ctx._capturedArgs[0];
-    expect(id).toBe('evt-g');
-    expect(date).toBe('2027-05-01');
-    expect(title).toBe('BBQ');
-    expect(desc).not.toContain('tok-x');
-    expect(url).toBe('https://app.someday.social/?e=evt-g');
+    expect(ctx._loc.href).toContain('generate-ics');
+    expect(ctx._loc.href).toContain('token=inv-tok-secret');
   });
 
-  test('FDC-V2: _calICSFixedInvite falls back to _userData.events when guestEventData id differs', () => {
-    const ev = { date: '2027-05-01', time: '', title: 'Fallback', inviteToken: 'tok-y' };
-    const guestEv = { id: 'other-id', date: '2027-01-01', title: 'Other' };
-    const ctx = makeInviteWrapperCtx(guestEv, { events: { 'evt-fb': ev } });
-    ctx._calICSFixedInvite('evt-fb');
-    expect(ctx._capturedArgs).toHaveLength(1);
-    expect(ctx._capturedArgs[0][4]).toBe('Fallback');
-  });
-
-  test('FDC-V3: _calICSFixedInvite is a no-op when event has no date', () => {
-    const ev = { id: 'evt-nd', date: null, title: 'No date' };
-    const ctx = makeInviteWrapperCtx(ev, null);
-    ctx._calICSFixedInvite('evt-nd');
-    expect(ctx._capturedArgs).toHaveLength(0);
-  });
-
-  test('FDC-V4: _calICSFixedInvite URL contains no invite token', () => {
-    const ev = { id: 'evt-sec', date: '2027-05-01', time: '', title: 'Sec',
-                 inviteToken: 'very-secret' };
-    const ctx = makeInviteWrapperCtx(ev, null);
-    ctx._calICSFixedInvite('evt-sec');
-    const url = ctx._capturedArgs[0][7];
-    expect(url).toBe('https://app.someday.social/?e=evt-sec');
-    expect(url).not.toContain('very-secret');
-    expect(url).not.toContain('&t=');
+  test('FDC-S6: _calICSPollInvite delegates to _calICSGuest (finalized poll)', () => {
+    const ctx = makeGuestCtx();
+    ctx._calICSPollInvite('evt-g');
+    expect(ctx._loc.href).toContain('generate-ics');
+    expect(ctx._loc.href).toContain('token=inv-tok-secret');
   });
 });
 
