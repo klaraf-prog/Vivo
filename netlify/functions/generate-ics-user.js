@@ -2,7 +2,12 @@
 // Serves an ICS calendar file for an authenticated user.
 // GET /.netlify/functions/generate-ics-user?token=<64-hex-chars>
 //
-// The token is issued by generate-ics-token.js, is single-use, and expires in 60 s.
+// The token is issued by generate-ics-token.js and expires in 60 s.
+// Multiple requests within the TTL window are allowed: iOS Safari makes two
+// separate GET requests to the same URL — one when window.location.href is set
+// (to detect the content type and show "Kalenderdatei verfügbar") and a second
+// when the user taps "Weiter" (the actual Calendar import). Single-use deletion
+// was breaking the second request. Tokens are deleted only on expiry.
 // Navigating window.location.href to this URL works on all platforms:
 //   - iOS Safari / Chrome-on-iOS: triggers the system "In Kalender öffnen?" dialog
 //   - Desktop browsers: downloads the file without leaving the page
@@ -26,14 +31,16 @@ exports.handler = async (event) => {
   const db = app.database();
 
   const tokenSnap = await db.ref(`_icsTokens/${token}`).once('value');
-  if (!tokenSnap.exists()) return json(404, { error: 'Token not found or already used' });
+  if (!tokenSnap.exists()) return json(404, { error: 'Token not found' });
 
   const { eventId, expiresAt } = tokenSnap.val();
 
-  // Delete immediately — single-use even if already expired
-  await db.ref(`_icsTokens/${token}`).remove();
-
-  if (Date.now() > expiresAt) return json(410, { error: 'Token expired' });
+  // Delete only when expired — not on first use. iOS makes two requests to the
+  // same URL (navigation + calendar import), so single-use deletion broke step 2.
+  if (Date.now() > expiresAt) {
+    await db.ref(`_icsTokens/${token}`).remove();
+    return json(410, { error: 'Token expired' });
+  }
 
   if (!eventId || typeof eventId !== 'string') return json(400, { error: 'Malformed token data' });
 

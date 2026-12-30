@@ -157,3 +157,43 @@ test('GIU-T15 — ICS uses CRLF line endings (RFC 5545)', async () => {
   expect(res.body).toContain('\r\n');
   expect(res.body).not.toMatch(/(?<!\r)\n/);
 });
+
+// ── Multi-request within TTL (iOS behavior regression guard) ──────────────────
+test('GIU-T16 — token is NOT deleted on successful request', async () => {
+  // iOS makes two requests: one when window.location.href is set (shows the
+  // "Kalenderdatei verfügbar" dialog) and one when the user taps "Weiter"
+  // (the actual Calendar import). Tokens must NOT be deleted on first use.
+  let removeCalled = false;
+  const eventRef = {
+    once: jest.fn(() => Promise.resolve({
+      exists: () => true,
+      val: () => ({ title: 'Garden Party', date: '2025-08-10', time: '15:00' }),
+    })),
+    remove: jest.fn(() => Promise.resolve()),
+  };
+  mockDb = {
+    ref: jest.fn((p) => {
+      if (p === `_icsTokens/${VALID_TOKEN}`) {
+        return {
+          once: jest.fn(() => Promise.resolve({
+            exists: () => true,
+            val: () => ({ eventId: 'evt456', expiresAt: Date.now() + 30_000 }),
+          })),
+          remove: jest.fn(() => { removeCalled = true; return Promise.resolve(); }),
+        };
+      }
+      return eventRef;
+    }),
+  };
+  const res = await handler(makeEvent());
+  expect(res.statusCode).toBe(200);
+  expect(removeCalled).toBe(false);
+});
+
+test('GIU-T17 — second request within TTL succeeds (iOS multi-request pattern)', async () => {
+  // Both requests (navigation preview + calendar import) must return 200.
+  const res1 = await handler(makeEvent());
+  const res2 = await handler(makeEvent());
+  expect(res1.statusCode).toBe(200);
+  expect(res2.statusCode).toBe(200);
+});
