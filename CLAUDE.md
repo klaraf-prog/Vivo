@@ -300,6 +300,50 @@ always required before submitting an RSVP.
 
 ---
 
+## Calendar Integration — ICS Download
+
+### Architecture
+
+| User type       | Flow                                                                               |
+|-----------------|------------------------------------------------------------------------------------|
+| Authenticated   | POST `generate-ics-token` (Bearer ID token) → GET `generate-ics-user?token=<hex>` |
+| Guest (invite)  | Direct GET `generate-ics?eventId=<id>&token=<inviteToken>`                         |
+
+### Binding rules (do not change without owner approval)
+
+- Calendar buttons must NOT appear for cancelled events or open polls.
+- Firebase ID tokens must never be placed in query parameters. Use `Authorization: Bearer` headers for the token exchange POST.
+- **Default duration**: events without an explicit `durationMinutes` field default to **2 hours** (120 minutes) in the ICS export.
+- Event links in the ICS description must point to `app.someday.social`, not `somedayy.netlify.app`.
+
+### Token lifecycle
+
+- Tokens are 64 random hex chars, stored at `_icsTokens/<token>` in RTDB.
+- TTL: 60 seconds from issuance. Multiple GET requests within the window are allowed.
+- Tokens are deleted **only on expiry** (not on first use). Reason: iOS Safari makes two
+  separate requests to the same ICS URL — one when `window.open` navigates to it
+  (shows the "Kalenderdatei verfügbar" dialog) and a second when the user taps "Weiter"
+  (the actual Calendar import). Single-use deletion broke the second request.
+- `generate-ics-token.js` runs a best-effort cleanup of up to 20 expired tokens per call
+  (via `orderByChild('expiresAt').endAt(now-1).limitToFirst(20)`), keeping the namespace tidy.
+
+### Blank-page prevention on iOS
+
+`window.open('', '_blank')` is called **synchronously** at the start of `_calICSUser`
+(before any `await`) so iOS Safari's popup blocker permits it. After the async token
+exchange completes, the opened window is navigated to the ICS URL. This keeps the event
+page open in the original tab; only the new blank tab briefly shows before iOS handles
+the calendar file. If `window.open` returns `null` (popup blocked), the function falls
+back to `window.location.href`.
+
+### Regression tests
+
+- `tests/generate-ics-token.test.js` — GIT-T1..T17 (token issuance, auth, event guards)
+- `tests/generate-ics-user.test.js` — GIU-T1..T17 (ICS content, expiry, multi-request)
+- `tests/frontend-fixed-date-calendar.test.js` — FDC-U1..U9 (authenticated flow), FDC-S1..S7 (guest flow)
+
+---
+
 ## Commit Message Format
 
 ```
