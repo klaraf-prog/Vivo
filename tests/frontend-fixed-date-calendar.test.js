@@ -440,6 +440,11 @@ describe('_calICSUser — authenticated server-based ICS download', () => {
 
   function makeUserCtx(opts = {}) {
     const loc = { href: '' };
+    // Simulate the tab opened via window.open('', '_blank') before async work.
+    // opts.blockPopup = true simulates a blocked popup (returns null → fallback
+    // to window.location.href).
+    const openedWin = { location: { href: '' }, close: jest.fn() };
+    const openMock  = jest.fn(() => opts.blockPopup ? null : openedWin);
     const fetchMock = jest.fn(() => Promise.resolve({
       ok: opts.fetchOk !== undefined ? opts.fetchOk : true,
       json: () => Promise.resolve({ token: opts.token || 'd'.repeat(64) }),
@@ -448,7 +453,7 @@ describe('_calICSUser — authenticated server-based ICS download', () => {
     const ctx = vm.createContext({
       _currentUser: { getIdToken: jest.fn(() => Promise.resolve('mock-id-token')) },
       fetch: fetchMock,
-      window: { location: loc },
+      window: { location: loc, open: openMock },
       _showToast: showToastMock,
       _inviteChoice: null,
       localStorage: { getItem: jest.fn().mockReturnValue(null) },
@@ -457,9 +462,11 @@ describe('_calICSUser — authenticated server-based ICS download', () => {
       Promise,
     });
     vm.runInContext(fnBlock, ctx);
-    ctx._fetchMock = fetchMock;
+    ctx._fetchMock     = fetchMock;
     ctx._showToastMock = showToastMock;
-    ctx._loc = loc;
+    ctx._loc           = loc;
+    ctx._openMock      = openMock;
+    ctx._openedWin     = openedWin;
     return ctx;
   }
 
@@ -487,28 +494,41 @@ describe('_calICSUser — authenticated server-based ICS download', () => {
     expect(Object.keys(body)).toEqual(['eventId']);
   });
 
-  test('FDC-U3: navigates to generate-ics-user endpoint with token', async () => {
+  test('FDC-U3: opens new tab and navigates to generate-ics-user endpoint with token', async () => {
     const ctx = makeUserCtx({ token: 'e'.repeat(64) });
     await ctx._calICSUser('evt-nav');
-    expect(ctx._loc.href).toBe(
+    // window.open('', '_blank') is called synchronously; URL set on the returned window.
+    expect(ctx._openMock).toHaveBeenCalledWith('', '_blank');
+    expect(ctx._openedWin.location.href).toBe(
       `/.netlify/functions/generate-ics-user?token=${'e'.repeat(64)}`
     );
+    // Current page stays at its URL — no navigation away.
+    expect(ctx._loc.href).toBe('');
   });
 
   test('FDC-U4: ID token is NOT exposed in the navigation URL', async () => {
     const ctx = makeUserCtx();
     await ctx._calICSUser('evt-nav');
-    expect(ctx._loc.href).not.toContain('idToken=');
-    expect(ctx._loc.href).not.toContain('mock-id-token');
+    expect(ctx._openedWin.location.href).not.toContain('idToken=');
+    expect(ctx._openedWin.location.href).not.toContain('mock-id-token');
   });
 
-  test('FDC-U5: shows toast on fetch network failure, does not navigate', async () => {
+  test('FDC-U9: falls back to window.location.href when popup is blocked', async () => {
+    const ctx = makeUserCtx({ blockPopup: true, token: 'f'.repeat(64) });
+    await ctx._calICSUser('evt-nav');
+    expect(ctx._loc.href).toBe(
+      `/.netlify/functions/generate-ics-user?token=${'f'.repeat(64)}`
+    );
+  });
+
+  test('FDC-U5: shows toast on fetch network failure, closes opened window', async () => {
     const loc = { href: '' };
     const showToastMock = jest.fn();
+    const fakeWin = { location: { href: '' }, close: jest.fn() };
     const ctx = vm.createContext({
       _currentUser: { getIdToken: jest.fn(() => Promise.resolve('mock-id-token')) },
       fetch: jest.fn(() => Promise.reject(new Error('network error'))),
-      window: { location: loc },
+      window: { location: loc, open: jest.fn(() => fakeWin) },
       _showToast: showToastMock,
       _inviteChoice: null,
       localStorage: { getItem: jest.fn().mockReturnValue(null) },
@@ -519,6 +539,8 @@ describe('_calICSUser — authenticated server-based ICS download', () => {
     vm.runInContext(fnBlock, ctx);
     await ctx._calICSUser('evt-fail');
     expect(showToastMock).toHaveBeenCalledWith(expect.any(String), true);
+    expect(fakeWin.close).toHaveBeenCalled();
+    expect(fakeWin.location.href).toBe('');
     expect(loc.href).toBe('');
   });
 
@@ -556,39 +578,46 @@ describe('_calICSGuest — guest server-based ICS download', () => {
   function makeGuestCtx(opts = {}) {
     const loc = { href: '' };
     const showToastMock = jest.fn();
+    // Simulate window.open: returns falsy when popup is blocked (opts.blockPopup).
+    const openMock = jest.fn(() => opts.blockPopup ? null : ({}));
     const ctx = vm.createContext({
       _currentUser: null,
       _inviteChoice: opts.inviteChoice !== undefined
         ? opts.inviteChoice
         : { eventId: 'evt-g', inviteToken: 'inv-tok-secret' },
       localStorage: { getItem: jest.fn().mockReturnValue(opts.lsToken || null) },
-      window: { location: loc },
+      window: { location: loc, open: openMock },
       _showToast: showToastMock,
       encodeURIComponent,
       JSON,
       Promise,
     });
     vm.runInContext(fnBlock, ctx);
-    ctx._loc = loc;
+    ctx._loc           = loc;
     ctx._showToastMock = showToastMock;
+    ctx._openMock      = openMock;
     return ctx;
   }
 
-  test('FDC-S1: navigates to generate-ics endpoint with invite token + eventId', () => {
+  test('FDC-S1: opens new tab with generate-ics endpoint + invite token + eventId', () => {
     const ctx = makeGuestCtx();
     ctx._calICSGuest('evt-g');
-    const href = ctx._loc.href;
-    expect(href).toContain('/.netlify/functions/generate-ics');
-    expect(href).toContain('eventId=evt-g');
-    expect(href).toContain('token=inv-tok-secret');
+    // window.open(icsUrl, '_blank') keeps the event page intact; fallback only when blocked.
+    expect(ctx._openMock).toHaveBeenCalledTimes(1);
+    const calledUrl = ctx._openMock.mock.calls[0][0];
+    expect(calledUrl).toContain('/.netlify/functions/generate-ics');
+    expect(calledUrl).toContain('eventId=evt-g');
+    expect(calledUrl).toContain('token=inv-tok-secret');
+    expect(ctx._openMock.mock.calls[0][1]).toBe('_blank');
+    expect(ctx._loc.href).toBe(''); // current page stays
   });
 
   test('FDC-S2: invite token appears as token= param (not idToken= or Authorization)', () => {
     const ctx = makeGuestCtx();
     ctx._calICSGuest('evt-g');
-    const href = ctx._loc.href;
-    expect(href).not.toContain('idToken=');
-    expect(href).not.toContain('Authorization');
+    const calledUrl = ctx._openMock.mock.calls[0][0];
+    expect(calledUrl).not.toContain('idToken=');
+    expect(calledUrl).not.toContain('Authorization');
   });
 
   test('FDC-S3: falls back to localStorage when _inviteChoice has different eventId', () => {
@@ -597,27 +626,40 @@ describe('_calICSGuest — guest server-based ICS download', () => {
       lsToken: 'ls-tok-fallback',
     });
     ctx._calICSGuest('evt-g');
-    expect(ctx._loc.href).toContain('token=ls-tok-fallback');
+    const calledUrl = ctx._openMock.mock.calls[0][0];
+    expect(calledUrl).toContain('token=ls-tok-fallback');
   });
 
-  test('FDC-S4: shows toast and does not navigate when no invite token available', () => {
+  test('FDC-S4: shows toast and does not open/navigate when no invite token available', () => {
     const ctx = makeGuestCtx({ inviteChoice: null });
     ctx._calICSGuest('evt-g');
     expect(ctx._showToastMock).toHaveBeenCalledWith(expect.any(String), true);
+    expect(ctx._openMock).not.toHaveBeenCalled();
     expect(ctx._loc.href).toBe('');
   });
 
   test('FDC-S5: _calICSFixedInvite delegates to _calICSGuest', () => {
     const ctx = makeGuestCtx();
     ctx._calICSFixedInvite('evt-g');
-    expect(ctx._loc.href).toContain('generate-ics');
-    expect(ctx._loc.href).toContain('token=inv-tok-secret');
+    expect(ctx._openMock).toHaveBeenCalled();
+    const calledUrl = ctx._openMock.mock.calls[0][0];
+    expect(calledUrl).toContain('generate-ics');
+    expect(calledUrl).toContain('token=inv-tok-secret');
   });
 
   test('FDC-S6: _calICSPollInvite delegates to _calICSGuest (finalized poll)', () => {
     const ctx = makeGuestCtx();
     ctx._calICSPollInvite('evt-g');
-    expect(ctx._loc.href).toContain('generate-ics');
+    expect(ctx._openMock).toHaveBeenCalled();
+    const calledUrl = ctx._openMock.mock.calls[0][0];
+    expect(calledUrl).toContain('generate-ics');
+    expect(calledUrl).toContain('token=inv-tok-secret');
+  });
+
+  test('FDC-S7: falls back to window.location.href when popup is blocked', () => {
+    const ctx = makeGuestCtx({ blockPopup: true });
+    ctx._calICSGuest('evt-g');
+    expect(ctx._loc.href).toContain('/.netlify/functions/generate-ics');
     expect(ctx._loc.href).toContain('token=inv-tok-secret');
   });
 });

@@ -36,14 +36,29 @@ function makeDb({ event = null, userEvent = null, setVal = null } = {}) {
   const dbData = {};
   if (event !== null) dbData[`events/evt123`] = event;
   if (userEvent !== null) dbData[`userEvents/uid-user/evt123`] = userEvent;
+
+  // Fluent query chain mock for _icsTokens cleanup (orderByChild…endAt…limitToFirst…once).
+  // Returns empty snapshot — no expired tokens in test baseline.
+  const emptySnap = { exists: () => false, forEach: () => {} };
+  const queryRef = {
+    orderByChild: jest.fn(() => queryRef),
+    endAt:        jest.fn(() => queryRef),
+    limitToFirst: jest.fn(() => queryRef),
+    once:         jest.fn(() => Promise.resolve(emptySnap)),
+    remove:       jest.fn(() => Promise.resolve()),
+  };
+
   return {
-    ref: jest.fn((path) => ({
-      once: jest.fn(() => {
-        const val = dbData[path] !== undefined ? dbData[path] : null;
-        return Promise.resolve({ exists: () => val !== null, val: () => val });
-      }),
-      set: setVal || jest.fn(() => Promise.resolve()),
-    })),
+    ref: jest.fn((path) => {
+      if (path === '_icsTokens') return queryRef;
+      return {
+        once: jest.fn(() => {
+          const val = dbData[path] !== undefined ? dbData[path] : null;
+          return Promise.resolve({ exists: () => val !== null, val: () => val });
+        }),
+        set: setVal || jest.fn(() => Promise.resolve()),
+      };
+    }),
   };
 }
 

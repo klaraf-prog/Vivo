@@ -1339,49 +1339,53 @@ function _downloadICSForEvent(eventId, date, time, location, title, emoji, descr
 
 // Server-side ICS download for authenticated users (all event types).
 // Two-step: POST with Bearer token to obtain a short-lived (60 s) download token,
-// then navigate to the ICS endpoint via window.location.href.
-// ── STAGING DEBUG: each step shows a toast; last visible toast = deepest step reached ──
+// then open the ICS endpoint in a new tab so the event page stays intact.
+// window.open('', '_blank') is called synchronously (while still in the click
+// handler call stack) so iOS Safari does not treat it as a popup.
 async function _calICSUser(eventId) {
-  _showToast('⏳ Kalender: Schritt 1/3 – Anmeldung…', false);
+  // Open blank tab synchronously before any await — popup blocker allows this.
+  const win = window.open('', '_blank');
   try {
-    if (!_currentUser) throw new Error('Nicht angemeldet');
+    if (!_currentUser) throw new Error('Nicht angemeldet. Bitte Seite neu laden.');
     let idToken;
     try {
       idToken = await _currentUser.getIdToken();
-    } catch (te) {
-      throw new Error('Auth: ' + (te.code || te.message || 'unbekannt').slice(0, 60));
+    } catch {
+      throw new Error('Anmeldung abgelaufen. Bitte Seite neu laden.');
     }
-    _showToast('⏳ Kalender: Schritt 2/3 – Token wird angefordert…', false);
     const resp = await fetch('/.netlify/functions/generate-ics-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + idToken },
       body: JSON.stringify({ eventId }),
     });
     if (!resp.ok) {
-      let detail = '' + resp.status;
-      try { const j = await resp.json(); detail += ' – ' + (j.error || '').slice(0, 60); } catch {}
-      throw new Error('Server: ' + detail);
+      let msg = 'Kalender konnte nicht geladen werden';
+      try { const j = await resp.json(); if (j.error) msg = j.error; } catch {}
+      throw new Error(msg);
     }
     const data = await resp.json();
-    if (!data.token) throw new Error('Kein Token in Antwort');
-    _showToast('⏳ Kalender: Schritt 3/3 – Weiterleitung…', false);
-    window.location.href = '/.netlify/functions/generate-ics-user?token=' + encodeURIComponent(data.token);
+    if (!data.token) throw new Error('Ungültige Server-Antwort');
+    const icsUrl = '/.netlify/functions/generate-ics-user?token=' + encodeURIComponent(data.token);
+    if (win) { win.location.href = icsUrl; }
+    else { window.location.href = icsUrl; }
   } catch (e) {
-    _showToast('⚠️ Fehler: ' + (e && e.message ? e.message : String(e)), true);
+    if (win) win.close();
+    _showToast('⚠️ Kalender: ' + (e && e.message ? e.message : 'Unbekannter Fehler'), true);
   }
 }
 
 // Server-side ICS download for guests (uses invite token already in memory/localStorage).
-// ── STAGING DEBUG ──
 function _calICSGuest(eventId) {
-  _showToast('⏳ Gast-Kalender: Token suchen…', false);
   const token = (_inviteChoice && _inviteChoice.eventId === eventId)
     ? _inviteChoice.inviteToken
     : (() => { try { return localStorage.getItem('vivo_invite_' + eventId); } catch { return null; } })();
-  if (!token) { _showToast('⚠️ Kein Einladungstoken gefunden', true); return; }
-  _showToast('⏳ Gast-Kalender: Weiterleitung…', false);
-  window.location.href = '/.netlify/functions/generate-ics?eventId='
+  if (!token) {
+    _showToast('⚠️ Einladungslink nicht gefunden. Bitte Seite über den Einladungslink öffnen.', true);
+    return;
+  }
+  const icsUrl = '/.netlify/functions/generate-ics?eventId='
     + encodeURIComponent(eventId) + '&token=' + encodeURIComponent(token);
+  window.open(icsUrl, '_blank') || (window.location.href = icsUrl);
 }
 
 // Named aliases used in onclick attributes

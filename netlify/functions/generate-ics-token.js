@@ -1,11 +1,14 @@
 'use strict';
-// Issues a short-lived (60s), single-use download token for the ICS endpoint.
+// Issues a short-lived (60 s) download token for the ICS endpoint.
 // POST /.netlify/functions/generate-ics-token
 // Authorization: Bearer <firebase-id-token>
 // Body: { "eventId": "..." }
 // Returns: { "token": "<64-hex-chars>" }
 //
-// Token is stored in RTDB under _icsTokens/<token> and deleted on first use.
+// Token is stored in RTDB under _icsTokens/<token>. Multiple GET requests
+// within the 60 s window are allowed (iOS makes two: navigation + import).
+// Tokens are deleted on expiry. This function also cleans up other expired
+// tokens (best-effort, up to 20 per call) to keep the namespace tidy.
 // No PII, no event data beyond eventId is stored in the token record.
 const crypto = require('crypto');
 const { initAdmin, json } = require('./_studio-shared');
@@ -64,6 +67,20 @@ exports.handler = async (event) => {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + 60_000;
   await db.ref(`_icsTokens/${token}`).set({ eventId, expiresAt });
+
+  // Best-effort cleanup of expired tokens (non-blocking, up to 20 per request).
+  try {
+    const expiredSnap = await db.ref('_icsTokens')
+      .orderByChild('expiresAt')
+      .endAt(Date.now() - 1)
+      .limitToFirst(20)
+      .once('value');
+    if (expiredSnap.exists()) {
+      const removals = [];
+      expiredSnap.forEach(child => removals.push(child.ref.remove()));
+      await Promise.all(removals);
+    }
+  } catch {} // never block the token response on cleanup errors
 
   return json(200, { token });
 };
