@@ -1591,7 +1591,7 @@ function buildPollSection(ev, { locked = false } = {}) {
     const calendarButtons = confirmedDate ? `
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn secondary" style="font-size:13px;padding:8px 14px"
-          onclick="_calICSPoll(${JSON.stringify(ev.id)})">
+          onclick="_calICSPoll('${ev.id}')">
           Apple Kalender
         </button>
         <a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer"
@@ -3038,7 +3038,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
     const calTitle = (ev.emoji ? ev.emoji + ' ' : '') + (ev.title || 'Event');
     const gCalUrl = confirmedDate ? _clientGoogleCalUrl(calTitle, confirmedDate, confirmedTime, ev.location || null, ev.details || null) : null;
     const calButtons = confirmedDate ? `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
-      <button class="btn secondary" style="font-size:13px;padding:8px 14px" onclick="_calICSPollInvite(${JSON.stringify(id)})">Apple Kalender</button>
+      <button class="btn secondary" style="font-size:13px;padding:8px 14px" onclick="_calICSPollInvite('${id}')">Apple Kalender</button>
       ${gCalUrl ? `<a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer" class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>` : ''}
     </div>` : '';
     const rsvpSubmitted = isConfirmedGuest && displayRsvp != null;
@@ -3089,7 +3089,7 @@ function _inviteEventPage(ev, id, { showGuestForm = false, isConfirmedGuest = fa
       const fixGCalUrl = _clientGoogleCalUrl(calTitle, ev.date, ev.time || null, ev.location || null, calDesc);
       return `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         <button class="btn secondary" style="font-size:13px;padding:8px 14px"
-          onclick="_calICSFixedInvite(${JSON.stringify(id)})">Apple Kalender</button>
+          onclick="_calICSFixedInvite('${id}')">Apple Kalender</button>
         <a href="${esc(fixGCalUrl)}" target="_blank" rel="noopener noreferrer"
           class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>
       </div>`;
@@ -3268,7 +3268,7 @@ function _authEventPage() {
     const gCalUrl  = _clientGoogleCalUrl(calTitle, ev.date, ev.time || null, ev.location || null, calDesc);
     return `<div style="display:flex;gap:8px;margin:12px 0;flex-wrap:wrap">
       <button class="btn secondary" style="font-size:13px;padding:8px 14px"
-        onclick="_calICSFixed(${JSON.stringify(id)})">Apple Kalender</button>
+        onclick="_calICSFixed('${id}')">Apple Kalender</button>
       <a href="${esc(gCalUrl)}" target="_blank" rel="noopener noreferrer"
         class="btn secondary" style="font-size:13px;padding:8px 14px;text-decoration:none;display:inline-block">Google Kalender</a>
     </div>`;

@@ -148,12 +148,13 @@ describe('_authEventPage — fixed-date calendar buttons', () => {
     expect(html).toContain('Google Kalender');
   });
 
-  test('FDC-A3: calendar buttons use _calICSFixed with eventId (no inline string args)', () => {
+  test('FDC-A3: calendar buttons use _calICSFixed with single-quoted eventId (HTML-safe)', () => {
     const ctx  = makeAuthCtx(FIXED_EVENT, 'uid-viewer');
     const html = ctx._authEventPage();
-    expect(html).toContain('_calICSFixed(');
-    // JSON.stringify encodes the id — check for quoted form
-    expect(html).toContain('"evt-001"');
+    // Must use single quotes inside the double-quoted onclick attribute,
+    // matching the codebase standard (e.g. onclick="_rsvp('id','dabei')").
+    // JSON.stringify produces double-quoted strings which break the HTML attribute.
+    expect(html).toContain("_calICSFixed('evt-001')");
   });
 
   test('FDC-A4: _clientGoogleCalUrl called with correct date', () => {
@@ -217,17 +218,17 @@ describe('_authEventPage — fixed-date calendar buttons', () => {
       expect.any(String), expect.any(String));
   });
 
-  test('FDC-A11: event ID in onclick uses JSON.stringify (safe against special chars)', () => {
-    const specialId = "evt'x";
-    const ctx = makeAuthCtx(FIXED_EVENT, 'uid-viewer', {
-      S: { eventId: specialId },
-      _userData: {
-        events: { [specialId]: FIXED_EVENT },
-        userEvents: {}, profile: { displayName: 'V' }, spaceEvents: {}, spaces: {},
-      },
-    });
+  test('FDC-A11: event ID in onclick uses single-quoted format matching codebase standard', () => {
+    // Firebase push keys are ASCII alphanumeric + '-'. Single-quoted format is safe
+    // and consistent with all other event-ID onclick handlers in the codebase
+    // (e.g. onclick="_rsvp('id','dabei')").
+    // JSON.stringify produced double-quoted strings that broke the HTML attribute,
+    // causing the onclick to never fire — this test guards against regression.
+    const ctx = makeAuthCtx(FIXED_EVENT, 'uid-viewer');
     const html = ctx._authEventPage();
-    expect(html).toContain(`_calICSFixed("evt'x")`);
+    expect(html).toContain("_calICSFixed('evt-001')");
+    expect(html).not.toContain('JSON.stringify');
+    expect(html).not.toContain('_calICSFixed("');
   });
 });
 
@@ -242,11 +243,11 @@ describe('_inviteEventPage — fixed-date calendar buttons', () => {
     expect(html).toContain('Google Kalender');
   });
 
-  test('FDC-I2: calendar buttons use _calICSFixedInvite with eventId', () => {
+  test('FDC-I2: calendar buttons use _calICSFixedInvite with single-quoted eventId', () => {
     const ctx  = makeInviteCtx();
     const html = ctx._inviteEventPage(FIXED_EVENT, 'evt-001', {});
-    expect(html).toContain('_calICSFixedInvite(');
-    expect(html).toContain('"evt-001"');
+    expect(html).toContain("_calICSFixedInvite('evt-001')");
+    expect(html).not.toContain('_calICSFixedInvite("');
   });
 
   test('FDC-I3: calendar buttons appear AFTER RSVP row (visual hierarchy)', () => {
@@ -301,10 +302,13 @@ describe('_inviteEventPage — fixed-date calendar buttons', () => {
     expect(fixedCall[2]).toBeNull();
   });
 
-  test('FDC-I9: event ID in onclick uses JSON.stringify (safe for special chars)', () => {
+  test('FDC-I9: event ID in onclick uses single-quoted format (HTML-safe, no double-quote breakage)', () => {
+    // JSON.stringify produced double-quoted strings that broke onclick inside
+    // double-quoted HTML attributes. Single-quoted format is the codebase standard.
     const ctx  = makeInviteCtx();
     const html = ctx._inviteEventPage(FIXED_EVENT, 'evt-001', {});
-    expect(html).toContain('_calICSFixedInvite("evt-001")');
+    expect(html).toContain("_calICSFixedInvite('evt-001')");
+    expect(html).not.toContain('_calICSFixedInvite("');
   });
 });
 
